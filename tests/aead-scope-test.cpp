@@ -7,6 +7,16 @@ int main()
 	assert(GetFullPathNameW(L"scope-test.ini", MAX_PATH, path, nullptr));
 	CBlowIni ini(path);
 	const std::string first(64, '1'), second(64, '2');
+	// A caller must pass the same normalized network token mIRC exposes.
+	for(const auto network : {"net[a", "net]a", "net~a"})
+	{
+		assert(!ini.SetAeadKey(network, "normal", first));
+		assert(ini.GetAeadKey(network, "normal").empty());
+	}
+	assert(ini.SetAeadKey("net-a", "normal", first));
+	assert(ini.SetAeadKey("net.a", "normal", second));
+	assert(ini.GetAeadKey("net-a", "normal") == first);
+	assert(ini.GetAeadKey("net.a", "normal") == second);
 	assert(ini.SetAeadKey("net", "nick[a", first));
 	assert(ini.SetAeadKey("net", "nick]a", second));
 	assert(ini.GetAeadKey("net", "Nick[a") == first);

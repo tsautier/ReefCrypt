@@ -27,6 +27,15 @@ static bool IsAeadName(const std::string& a_name)
 }
 
 
+// The socket and mIRC script supply the normalized NETWORK token. Reject
+// other input at the storage boundary so profile escaping cannot alias it.
+static bool IsAeadNetwork(const std::string& network)
+{
+	return !network.empty() && network.find_first_not_of(
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") == std::string::npos;
+}
+
+
 // Older profiles replace both square brackets with a tilde in section names.
 // Use a reserved section namespace for those three characters. All other
 // contacts keep their existing directly editable network:contact sections.
@@ -390,7 +399,7 @@ bool CBlowIni::DeleteBlowKey(const std::string& a_network, const std::string& a_
 
 std::string CBlowIni::GetAeadKey(const std::string& a_network, const std::string& a_contact) const
 {
-	if(!IsAeadName(a_network) || !IsAeadName(a_contact))
+	if(!IsAeadNetwork(a_network) || !IsAeadName(a_contact))
 		return {};
 	// Leave invalid nonempty material to the caller so an explicit opt-in fails closed.
 	return UnicodeToCp(CP_UTF8, GetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM));
@@ -442,7 +451,7 @@ bool CBlowIni::HasAeadKeyForTarget(const std::string& a_contact) const
 bool CBlowIni::SetAeadKey(const std::string& a_network, const std::string& a_contact,
 	const std::string& a_hex) const
 {
-	if(!IsAeadName(a_network) || !IsAeadName(a_contact))
+	if(!IsAeadNetwork(a_network) || !IsAeadName(a_contact))
 		return false;
 	if(!a_hex.empty() && (a_hex.size() != 64 || a_hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos))
 		return false;
