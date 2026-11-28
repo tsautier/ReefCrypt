@@ -1,5 +1,6 @@
 #include "fish-internal.h"
 #include <cwchar>
+#include <string_view>
 #include <time.h>
 
 #define INI_SECTION L"FiSH"
@@ -23,6 +24,56 @@ static bool IsAeadName(const std::string& a_name)
 			return false;
 	}
 	return true;
+}
+
+
+// Older profiles replace both square brackets with a tilde in section names.
+// Use a reserved section namespace for those three characters. All other
+// contacts keep their existing directly editable network:contact sections.
+static constexpr std::wstring_view AeadSectionPrefix = L":aead:";
+
+static std::string AeadSection(const std::string& network, const std::string& contact)
+{
+	if(contact.find_first_of("[]~") == std::string::npos)
+		return network + ":" + contact;
+	constexpr char digits[] = "0123456789abcdef";
+	std::string section = ":aead:" + network + ":";
+	for(unsigned char byte : contact)
+	{
+		if(byte >= 'A' && byte <= 'Z')
+			byte += 'a' - 'A';
+		section += digits[byte >> 4];
+		section += digits[byte & 15];
+	}
+	return section;
+}
+
+
+static std::wstring AeadSectionContact(std::wstring_view section, UINT codePage)
+{
+	const bool encoded = section.starts_with(AeadSectionPrefix);
+	if(encoded)
+		section.remove_prefix(AeadSectionPrefix.size());
+	const auto separator = section.find(L':');
+	if(separator == 0 || separator == std::wstring_view::npos)
+		return {};
+	const auto contact = section.substr(separator + 1);
+	if(!encoded)
+		return std::wstring(contact);
+
+	constexpr std::wstring_view digits = L"0123456789abcdef";
+	if(contact.size() % 2)
+		return {};
+	std::string bytes;
+	for(size_t i = 0; i < contact.size(); i += 2)
+	{
+		const auto high = digits.find(contact[i]);
+		const auto low = digits.find(contact[i + 1]);
+		if(high == digits.npos || low == digits.npos)
+			return {};
+		bytes += static_cast<char>((high << 4) | low);
+	}
+	return UnicodeFromCp(codePage, bytes);
 }
 
 
@@ -342,7 +393,7 @@ std::string CBlowIni::GetAeadKey(const std::string& a_network, const std::string
 	if(!IsAeadName(a_network) || !IsAeadName(a_contact))
 		return {};
 	// Leave invalid nonempty material to the caller so an explicit opt-in fails closed.
-	return UnicodeToCp(CP_UTF8, GetSectionValue(a_network + ":" + a_contact, AEAD_KEY_ITEM));
+	return UnicodeToCp(CP_UTF8, GetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM));
 }
 
 
@@ -376,10 +427,7 @@ bool CBlowIni::HasAeadKeyForTarget(const std::string& a_contact) const
 
 	for(const wchar_t* l_section = l_names.data(); *l_section; l_section += std::wcslen(l_section) + 1)
 	{
-		const wchar_t* l_separator = std::wcschr(l_section, L':');
-		if(!l_separator || l_separator == l_section)
-			continue;
-		const auto l_contact = FoldAeadTarget(l_separator + 1);
+		const auto l_contact = FoldAeadTarget(AeadSectionContact(l_section, m_noLegacy ? CP_UTF8 : CP_ACP));
 		if(::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_contact.c_str(), -1,
 			l_target.c_str(), -1) != CSTR_EQUAL)
 			continue;
@@ -400,7 +448,7 @@ bool CBlowIni::SetAeadKey(const std::string& a_network, const std::string& a_con
 		return false;
 
 	const std::wstring l_hex(a_hex.begin(), a_hex.end());
-	return SetSectionValue(a_network + ":" + a_contact, AEAD_KEY_ITEM, a_hex.empty() ? nullptr : l_hex.c_str());
+	return SetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM, a_hex.empty() ? nullptr : l_hex.c_str());
 }
 
 

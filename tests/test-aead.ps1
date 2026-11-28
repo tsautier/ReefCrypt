@@ -19,6 +19,13 @@ try {
     }
 
     Copy-Item -LiteralPath "$repo\lib\libcrypto-3.dll" -Destination $temp.FullName
+    & cl.exe /nologo /EHsc /std:c++20 /DUNICODE /D_UNICODE "/I$repo\src" /Fe:aead-scope-test.exe "/I$repo\include" "/I$repo\fish_10\src" `
+        "$PSScriptRoot\aead-scope-test.cpp" "$repo\fish_10\src\blowini.cpp" "$repo\fish_10\src\util.cpp" `
+        "$repo\fish_10\src\blowfish.cpp" /link "/LIBPATH:$repo\lib" libcrypto.lib wininet.lib
+    if ($LASTEXITCODE -ne 0) { throw 'The AEAD key scope test did not compile.' }
+    & .\aead-scope-test.exe
+    if ($LASTEXITCODE -ne 0) { throw 'The AEAD key scope test failed.' }
+
     $env:OPENSSL_CONF = Join-Path $temp.FullName 'openssl.cnf'
     Set-Content -LiteralPath $env:OPENSSL_CONF -Value '# Isolate provider tests from machine configuration.' -Encoding ascii
     & .\aead-test.exe
