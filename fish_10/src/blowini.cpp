@@ -168,7 +168,8 @@ std::string CBlowIni::FindBlowKey(const std::string& a_network, const std::strin
 		return {};
 
 	std::string l_result = GetBlowKey(l_networkSection, ar_cbc, ar_keyUnreadable);
-	if(!m_noLegacy && l_result.empty())
+	// Only an absent network key permits fallback to the global contact.
+	if(!m_noLegacy && l_result.empty() && !ar_keyUnreadable)
 	{
 		ar_alias = UnicodeToCp(l_codePage, GetSectionValue(a_contact, ALIAS_ITEM));
 		if(!ar_alias.empty())
