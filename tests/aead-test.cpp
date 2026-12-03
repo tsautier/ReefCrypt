@@ -20,6 +20,7 @@ namespace fish_aead::test
 {
 void SetSender(const Key& key, const std::array<unsigned char, 16>& session, std::uint64_t counter);
 void UsePeer(std::size_t peer);
+void SetClock(std::int64_t now);
 }
 
 namespace
@@ -97,17 +98,23 @@ void CheckRfc8439()
 		"OpenSSL ciphertext or tag differs from RFC 8439");
 }
 
+// Vector timestamp 2026-01-01T00:00:00Z.
+constexpr std::int64_t VectorTime = 1767225600;
+
 void CheckGolden(const Key& key)
 {
-	const std::string documented = "+FISH-AEAD1 AAECAwQFBgcICQoLDA0ODwAAAAAAAAAqIh-TRZVRgruC7Hwd9SKxUA8g_XMNDZC1MbRmtQ";
+	test::SetClock(VectorTime);
+	const std::string documented = "+FISH-AEAD1 AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqIh-TRZVRgruC7HwdMz-PDkdeyW20BgCzL5zX8g";
 	std::string plaintext;
 	Require(Open(key, documented, plaintext) && plaintext == "FiSH AEAD v1", "Documented reference vector failed");
 
-	// Independent Node.js crypto vector. Session f0 through ff, counter 42,
-	// conversation key 00 through 1f, and ciphertext authenticated with the wire header.
-	const std::string golden = "+FISH-AEAD1 8PHy8_T19vf4-fr7_P3-_wAAAAAAAAAqX-cRy6PJPE9HuUPEkwVfzdqpRqBkOWoqRioqNa3TCHvXDGI5aRLDuuTs";
+	// Independent vectors from the Python cryptography package. Session f0
+	// through ff, the vector timestamp, conversation key 00 through 1f, and
+	// ciphertext authenticated with the wire header.
+	const std::string golden = "+FISH-AEAD1 8PHy8_T19vf4-fr7_P3-_wAAaVW5AAAAAAAAAAAqX-cRy6PJPE9HuUPEkwVfzdqpRqBkOWoqRiojIoBL4TT4IiDOm7SNoF9f";
 	std::string tampered = golden;
-	tampered[Marker.size() + 32] = 'A';
+	auto& altered = tampered[Marker.size() + 44];
+	altered = altered == 'A' ? 'B' : 'A';
 	plaintext = "unchanged";
 	Require(!Open(key, tampered, plaintext) && plaintext == "unchanged", "Tampered frame altered plaintext or passed authentication");
 	Require(ERR_peek_error() == 0, "Authentication polluted an empty OpenSSL error queue");
@@ -120,17 +127,46 @@ void CheckGolden(const Key& key)
 
 	// The authenticated invalid plaintext uses a far-future counter. The valid
 	// counter 43 must remain acceptable when the invalid message is rejected.
-	const std::string invalidText = "+FISH-AEAD1 8PHy8_T19vf4-fr7_P3-_wAAAAAAAAPpBvXMlD2QVySdME72_RCbOK6HrWYkHhMtI0as8yWwzg";
-	const std::string next = "+FISH-AEAD1 8PHy8_T19vf4-fr7_P3-_wAAAAAAAAArJf3SfG5mKroROgxGIyd9bSLvEdXnCaCtk6o";
+	const std::string invalidText = "+FISH-AEAD1 8PHy8_T19vf4-fr7_P3-_wAAaVW5AAAAAAAAAAPpDfre9SWcS1CQ5lWlcRYsB0PbxEtK7HeT";
+	const std::string next = "+FISH-AEAD1 8PHy8_T19vf4-fr7_P3-_wAAaVW5AAAAAAAAAAArJf3SfG5mKroROjoL4DGg-wqTieh_B444nTs";
 	Require(!Open(key, invalidText, plaintext), "Authenticated NUL in plaintext accepted");
 	Require(Open(key, next, plaintext) && plaintext == "after auth", "Invalid frame advanced replay window");
 
-	const std::string canonical = "+FISH-AEAD1 8PHy8_T19vf4-fr7_P3-_wAAAAAAAAAsBaagEgMSH5-y354hk1D8Up-w";
+	const std::string canonical = "+FISH-AEAD1 8PHy8_T19vf4-fr7_P3-_wAAaVW5AAAAAAAAAAAsBaZvl1t8UP120VEPBC15OYod2Q";
 	std::string nonCanonical = canonical;
-	nonCanonical.back() = 'x'; // Same decoded bytes with nonzero unused bits.
+	nonCanonical.back() = 'R'; // Same decoded bytes with nonzero unused bits.
 	Require(!Open(key, nonCanonical, plaintext), "Noncanonical base64url accepted");
 	Require(!Open(key, canonical + "=", plaintext), "Padded base64url accepted");
-	Require(Open(key, canonical, plaintext) && plaintext == "OK", "Canonical frame rejected after malformed equivalents");
+	Require(Open(key, canonical, plaintext) && plaintext == "OK!", "Canonical frame rejected after malformed equivalents");
+	test::SetClock(INT64_MIN);
+}
+
+void CheckFreshness(const Key& key)
+{
+	// Frames recorded before a restart are rejected once they leave the window.
+	constexpr std::int64_t Base = VectorTime + 100000;
+	std::string old;
+	std::string early;
+	std::string late;
+	std::string future;
+	test::SetClock(Base - FreshnessWindowSeconds - 1);
+	Require(SealFromPeer(key, "stale", old), "Could not seal stale fixture");
+	test::SetClock(Base - FreshnessWindowSeconds);
+	Require(SealFromPeer(key, "oldest fresh", early), "Could not seal early fixture");
+	test::SetClock(Base + FreshnessWindowSeconds);
+	Require(SealFromPeer(key, "newest fresh", late), "Could not seal late fixture");
+	test::SetClock(Base + FreshnessWindowSeconds + 1);
+	Require(SealFromPeer(key, "future", future), "Could not seal future fixture");
+	test::SetClock(Base);
+	std::string opened = "unchanged";
+	Require(!Open(key, old, opened) && opened == "unchanged", "A frame older than the freshness window was accepted");
+	Require(!Open(key, future, opened) && opened == "unchanged", "A frame newer than the freshness window was accepted");
+	Require(Open(key, early, opened) && opened == "oldest fresh", "A frame at the old edge of the window was rejected");
+	Require(Open(key, late, opened) && opened == "newest fresh", "A frame at the new edge of the window was rejected");
+	test::SetClock(-1);
+	std::string frame = "unchanged";
+	Require(!SealFromPeer(key, "no clock", frame) && frame == "unchanged", "Seal succeeded without a usable clock");
+	test::SetClock(INT64_MIN);
 }
 
 void CheckLimits(const Key& key)
@@ -216,8 +252,8 @@ void CheckConcurrent(const Key& key)
 	std::set<std::string_view> headers;
 	for (const auto& frame : frames)
 	{
-		// The first 32 base64url characters encode the 24-byte header exactly.
-		headers.insert(std::string_view(frame).substr(Marker.size(), 32));
+		// The first 40 base64url characters encode the 30-byte header exactly.
+		headers.insert(std::string_view(frame).substr(Marker.size(), 40));
 	}
 	Require(headers.size() == frames.size(), "Concurrent seals reused a session and counter");
 
@@ -236,13 +272,13 @@ void CheckConcurrent(const Key& key)
 	Require(accepted == 1, "Concurrent replay was accepted more or less than once");
 }
 
-std::array<unsigned char, 24> DecodeHeader(std::string_view frame)
+std::array<unsigned char, 30> DecodeHeader(std::string_view frame)
 {
-	std::string encoded(frame.substr(Marker.size(), 32));
+	std::string encoded(frame.substr(Marker.size(), 40));
 	std::replace(encoded.begin(), encoded.end(), '-', '+');
 	std::replace(encoded.begin(), encoded.end(), '_', '/');
-	std::array<unsigned char, 24> header{};
-	Require(EVP_DecodeBlock(header.data(), reinterpret_cast<const unsigned char*>(encoded.data()), 32) == 24,
+	std::array<unsigned char, 30> header{};
+	Require(EVP_DecodeBlock(header.data(), reinterpret_cast<const unsigned char*>(encoded.data()), 40) == 30,
 		"Could not decode the test frame header");
 	return header;
 }
@@ -255,11 +291,14 @@ void CheckStateBoundaries(const Key& key)
 	std::string frame;
 	Require(SealFromPeer(key, "penultimate", frame), "The penultimate counter was rejected");
 	auto header = DecodeHeader(frame);
-	Require(std::all_of(header.begin(), header.end() - 1, [](auto byte) { return byte == 0xff; }) && header.back() == 0xfe,
+	const auto counter = header.begin() + 22;
+	Require(std::all_of(header.begin(), header.begin() + 16, [](auto byte) { return byte == 0xff; }),
+		"The session was encoded incorrectly");
+	Require(std::all_of(counter, header.end() - 1, [](auto byte) { return byte == 0xff; }) && header.back() == 0xfe,
 		"The penultimate counter was encoded incorrectly");
 	Require(SealFromPeer(key, "last", frame), "The final counter was rejected");
 	header = DecodeHeader(frame);
-	Require(std::all_of(header.begin(), header.end(), [](auto byte) { return byte == 0xff; }), "The final counter was encoded incorrectly");
+	Require(std::all_of(header.begin() + 22, header.end(), [](auto byte) { return byte == 0xff; }), "The final counter was encoded incorrectly");
 	const std::string last = frame;
 	Require(!SealFromPeer(key, "must not wrap", frame) && frame == last, "Exhausted send counter reused a nonce or changed output");
 
@@ -336,6 +375,7 @@ int main(int argc, char** argv)
 	CheckRfc8439();
 	CheckGolden(key);
 	CheckLimits(key);
+	CheckFreshness(key);
 	CheckReflection(key);
 	CheckPerKeySessions(key);
 	CheckReplayWindow(key);

@@ -5,6 +5,7 @@
 #include <compare>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -24,8 +25,9 @@ namespace fish_aead
 namespace
 {
 constexpr std::size_t SessionSize = 16;
+constexpr std::size_t TimestampSize = 6;
 constexpr std::size_t CounterSize = 8;
-constexpr std::size_t HeaderSize = SessionSize + CounterSize;
+constexpr std::size_t HeaderSize = SessionSize + TimestampSize + CounterSize;
 constexpr std::size_t TagSize = 16;
 constexpr std::size_t MaxWireSize = HeaderSize + MaxPlaintextLength + TagSize;
 constexpr std::size_t MaxReplayEpochs = 4096;
@@ -109,6 +111,35 @@ State& CurrentState()
 }
 #endif
 
+#ifdef FISH_AEAD_TEST
+constexpr std::int64_t SystemClock = INT64_MIN;
+std::atomic<std::int64_t> testClock = SystemClock;
+#endif
+
+// Unix time in seconds, or a negative value if it cannot be represented on the wire.
+std::int64_t Now()
+{
+#ifdef FISH_AEAD_TEST
+	if (const auto fixed = testClock.load(); fixed != SystemClock)
+		return fixed;
+#endif
+	const auto now = static_cast<std::int64_t>(std::time(nullptr));
+	return now >= 0 && now < (std::int64_t{1} << (8 * TimestampSize)) ? now : -1;
+}
+
+std::int64_t HeaderTimestamp(Header header)
+{
+	std::int64_t timestamp = 0;
+	for (const auto byte : header.subspan<SessionSize, TimestampSize>())
+		timestamp = (timestamp << 8) | byte;
+	return timestamp;
+}
+
+bool Fresh(std::int64_t timestamp, std::int64_t now)
+{
+	return now >= 0 && timestamp >= now - FreshnessWindowSeconds && timestamp <= now + FreshnessWindowSeconds;
+}
+
 bool KeyDigest(const Key& key, Digest& digest)
 {
 	// Index in-memory state without retaining the conversation key itself.
@@ -120,7 +151,8 @@ bool KeyDigest(const Key& key, Digest& digest)
 bool ReserveHeader(const Key& key, std::span<unsigned char, HeaderSize> header)
 {
 	Digest digest;
-	if (!KeyDigest(key, digest))
+	const auto now = Now();
+	if (now < 0 || !KeyDigest(key, digest))
 		return false;
 	auto& state = CurrentState();
 	const std::lock_guard lock(state.mutex);
@@ -139,6 +171,8 @@ bool ReserveHeader(const Key& key, std::span<unsigned char, HeaderSize> header)
 		return false;
 
 	std::copy(sender.session.begin(), sender.session.end(), header.begin());
+	for (std::size_t i = 0; i < TimestampSize; ++i)
+		header[SessionSize + TimestampSize - 1 - i] = static_cast<unsigned char>(now >> (8 * i));
 	for (std::size_t i = 0; i < CounterSize; ++i)
 		header[HeaderSize - 1 - i] = static_cast<unsigned char>(sender.nextCounter >> (8 * i));
 	// Reserve before encryption and burn the value on any subsequent failure.
@@ -354,6 +388,10 @@ bool Open(const Key& key, std::string_view frame, std::string& plaintext)
 	const ErrorQueueScope errors;
 	const auto header = std::span(wire).first<HeaderSize>();
 	const int size = static_cast<int>(wireSize - HeaderSize - TagSize);
+	// Replay state lives in memory only. The freshness window bounds what a
+	// restarted receiver, which has lost that state, can be made to accept again.
+	if (!Fresh(HeaderTimestamp(header), Now()))
+		return false;
 
 	SensitiveBytes<32> trafficKey;
 	const CipherContext context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
@@ -389,6 +427,12 @@ void SetSender(const Key& key, const Session& session, std::uint64_t counter)
 	const std::lock_guard lock(state.mutex);
 	state.senders[digest] = SendState{session, counter, false};
 	state.ownSessions.insert(session);
+}
+
+// Use a fixed Unix time, or the system clock for INT64_MIN.
+void SetClock(std::int64_t now)
+{
+	testClock = now;
 }
 
 // Select which simulated process subsequent operations use.

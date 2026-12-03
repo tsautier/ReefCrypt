@@ -14,8 +14,10 @@ This specification defines an opt-in ChaCha20-Poly1305 format for regular IRC `P
 ## Wire encoding and cryptography
 
 ```text
-"+FISH-AEAD1 " || base64url(session_id || counter || ciphertext || tag)
+"+FISH-AEAD1 " || base64url(header || ciphertext || tag)
+header      = session_id || timestamp || counter   (30 bytes, 40 Base64url characters)
 session_id  = 16 bytes
+timestamp   = 6 bytes, unsigned, big-endian Unix time in seconds at sealing
 counter     = 8 bytes, unsigned, big-endian
 tag         = 16 bytes
 ```
@@ -23,35 +25,39 @@ tag         = 16 bytes
 Base64url uses the RFC 4648 URL-safe alphabet with zero unused bits, no padding, and no whitespace. Quoted strings below are ASCII without a terminating NUL.
 
 - Traffic key: HKDF-SHA-256 extract-and-expand, 32-byte output, IKM equal to the conversation key, salt equal to the session ID, info equal to `"FiSH-AEAD1 traffic"`.
-- Nonce: four zero bytes followed by the counter as encoded on the wire. AAD: `"+FISH-AEAD1 "` including its trailing space, followed by the raw session ID and encoded counter. The distinct conversation key binds scope. The wire format does not depend on nickname spelling, server prefixes, or IRCv3 tags.
+- Nonce: four zero bytes followed by the counter as encoded on the wire. AAD: `"+FISH-AEAD1 "` including its trailing space, followed by the raw 30-byte header (session ID, timestamp, and counter as encoded on the wire). The distinct conversation key binds scope. The wire format does not depend on nickname spelling, server prefixes, or IRCv3 tags.
 - Plaintext: nonempty message bytes as supplied by the IRC client, preserving significant spaces. NUL, CR, and LF are invalid. CTCP-framed text is outside v1. Verify the full tag before releasing any plaintext to mIRC.
 - The non-tag part of an IRC line has a 512-byte v1 budget including CRLF. The sender budgets the command, target, separator, wire marker, exact Base64url expansion, and CRLF, and reserves 128 bytes for the relay prefix. IRCv3 tags use their separate allowance. Oversize messages are blocked before sending, with no truncation or fragmentation. Multi-target messages that the existing socket layer can split are evaluated per recipient. A list that cannot be split is blocked if it contains an AEAD target.
 
 ## Session and replay rules
 
-Sending state is kept separately for each conversation key. The first message a process sends under a conversation key creates a new 128-bit CSPRNG session ID for that key, with a counter starting at zero. Different conversations and networks therefore never share a session ID, so the session ID does not link a user across conversations. Allocation is serialized and values are consumed before sealing, even if the send later fails. Reconnects in a running process retain the session and counter. A restart creates new state. At exhaustion, sending under that key stops until fresh process state is created. RNG failures block encryption. Cloning or restoring an already running process can duplicate its live state. Rotate the conversation key before using a restored live snapshot.
+Sending state is kept separately for each conversation key. The first message a process sends under a conversation key creates a new 128-bit CSPRNG session ID for that key, with a counter starting at zero. Different conversations and networks therefore never share a session ID, so the session ID does not link a user across conversations. The timestamp is the sender's clock when the counter is reserved. A sender without a representable clock (before 1970 or at or beyond 2^48 seconds) does not seal. Allocation is serialized and values are consumed before sealing, even if the send later fails. Reconnects in a running process retain the session and counter. A restart creates new state. At exhaustion, sending under that key stops until fresh process state is created. RNG failures block encryption. Cloning or restoring an already running process can duplicate its live state. Rotate the conversation key before using a restored live snapshot.
 
 For `q` independently generated sessions under the same conversation key, the probability of a repeated session ID is at most `q(q-1)/2^129`. Rotate before `2^32` such sessions under one key, which bounds that probability below `2^-65`. This bound assumes a functioning CSPRNG and fresh session generation.
 
 A receiver rejects any frame whose session ID equals one of its own sending sessions, under any key. Session IDs are random and private to their sender, so such a frame can only be one of the receiver's own messages reflected back by a server, bouncer, or other relay. The AAD does not name a sender or direction. Rejecting own sessions is what prevents a relay from presenting a user's own message as a reply from another participant.
 
-After authentication, the receiver tracks each traffic-key/session pair in a 64-counter sliding window. It accepts unseen counters within the window and rejects duplicates and older counters. At most 4096 authenticated sessions are retained per process. New sessions are refused at capacity. Unauthenticated packets do not allocate or advance replay state. Receiver replay protection is in memory and resets on process restart.
+After authentication, the receiver tracks each traffic-key/session pair in a 64-counter sliding window. It accepts unseen counters within the window and rejects duplicates and older counters. At most 4096 authenticated sessions are retained per process. New sessions are refused at capacity. Unauthenticated packets do not allocate or advance replay state. Receiver replay state is in memory and resets on process restart.
+
+A receiver rejects any frame whose timestamp differs from its own clock by more than 600 seconds in either direction. It checks this before decryption and again relies on the tag for the timestamp's authenticity. Frames recorded in an earlier session become unacceptable once they leave this window, so a restarted receiver can be made to accept a replay only of frames sealed within the last 10 minutes. Participants need clocks within about 10 minutes of each other, minus IRC delivery delay. A sender or receiver whose clock is off by more than that has its messages rejected as stale, which fails closed. Bouncer playback of older messages also stays opaque. Keep system time synchronized, for example with Windows Time.
 
 ## Reference vector
 
-All binary values below are hex. The plaintext bytes spell `FiSH AEAD v1`.
+All binary values below are hex. The plaintext bytes spell `FiSH AEAD v1`. A receiver accepts this vector only with its clock within the freshness window of the timestamp. The values were computed with OpenSSL and cross-checked with the Python `cryptography` package.
 
 ```text
 conversation key  000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 session ID        000102030405060708090a0b0c0d0e0f
+timestamp         00006955b900 (1767225600, 2026-01-01T00:00:00Z)
 counter           000000000000002a
+header            000102030405060708090a0b0c0d0e0f00006955b900000000000000002a
 traffic key       2e9cf2e06ce23001585cfd2e758eb09d3fac57b34b137bbf0e1c5a6314ecdd45
 nonce             00000000000000000000002a
-AAD               2b464953482d414541443120000102030405060708090a0b0c0d0e0f000000000000002a
+AAD               2b464953482d414541443120000102030405060708090a0b0c0d0e0f00006955b900000000000000002a
 plaintext         466953482041454144207631
 ciphertext        221f9345955182bb82ec7c1d
-tag               f522b1500f20fd730d0d90b531b466b5
-wire              +FISH-AEAD1 AAECAwQFBgcICQoLDA0ODwAAAAAAAAAqIh-TRZVRgruC7Hwd9SKxUA8g_XMNDZC1MbRmtQ
+tag               333f8f0e475ec96db40600b32f9cd7f2
+wire              +FISH-AEAD1 AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqIh-TRZVRgruC7HwdMz-PDkdeyW20BgCzL5zX8g
 ```
 
 ## Implementation acceptance

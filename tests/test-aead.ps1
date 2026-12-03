@@ -41,16 +41,22 @@ try {
         throw 'The native AEAD unavailable-provider test failed.'
     }
 
-    # A fresh process starts its counter at zero and allocates a new OS-seeded session.
+    # A fresh process starts its counter at zero, allocates a new OS-seeded session
+    # and stamps the frame with the current Unix time.
     $headers = foreach ($run in 1..2) {
         $frame = & .\aead-test.exe --first-frame
         if ($LASTEXITCODE -ne 0) {
             throw "Could not generate a first frame in process $run."
         }
-        $base64 = $frame.Substring('+FISH-AEAD1 '.Length, 32).Replace('-', '+').Replace('_', '/')
+        $base64 = $frame.Substring('+FISH-AEAD1 '.Length, 40).Replace('-', '+').Replace('_', '/')
         $header = [Convert]::FromBase64String($base64)
-        if ($header[16..23] -ne 0) {
+        if ($header[22..29] -ne 0) {
             throw "Process $run did not start its counter at zero."
+        }
+        [Int64]$timestamp = 0
+        foreach ($byte in $header[16..21]) { $timestamp = $timestamp * 256 + $byte }
+        if ([Math]::Abs($timestamp - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -gt 60) {
+            throw "Process $run did not stamp the frame with the current time."
         }
         [Convert]::ToHexString($header[0..15])
     }
