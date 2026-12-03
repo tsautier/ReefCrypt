@@ -339,9 +339,6 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	l_cbc = l_messageCbc;
 	if(l_cbc)
 		l_message.erase(0, 1);
-	const size_t l_maxLength = l_ini->MaxKeyLength(l_cbc);
-	if(l_blowKey.size() > l_maxLength)
-		l_blowKey.resize(l_maxLength);
 
 	int l_decryptionResult = blowfish_decrypt_auto(l_cbc, l_message, l_newMsg, l_blowKey);
 
@@ -590,9 +587,6 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 
 	if(l_blowKey.empty())
 		return nullptr;
-	const size_t l_maxLength = l_ini->MaxKeyLength(l_cbc);
-	if(l_blowKey.size() > l_maxLength)
-		l_blowKey.resize(l_maxLength);
 
 	// put together new message:
 	std::string l_newMsg;
@@ -764,9 +758,6 @@ MIRC_DLL_EXPORT(FiSH_GetKey10)
 			bool l_cbc;
 			auto l_ini = GetBlowIni();
 			std::string l_key = l_ini->GetBlowKey(l_data[0], l_data[1], l_cbc);
-			const size_t l_maxLength = l_ini->MaxKeyLength(l_cbc);
-			if(l_key.size() > l_maxLength)
-				l_key.resize(l_maxLength);
 
 			if(l_data.size() >= 3 && _stricmp(l_data[2].c_str(), "hex") == 0)
 			{
@@ -868,10 +859,6 @@ static int _FiSH_DecryptMsg_Internal(std::string& a_data)
 	if(l_markedCbc)
 		l_message.erase(0, 1);
 
-	const size_t l_maxLength = l_ini->MaxKeyLength(l_messageCbc);
-	if(l_key.size() > l_maxLength)
-		l_key.resize(l_maxLength);
-
 	std::string l_decrypted;
 	const int l_result = blowfish_decrypt_auto(l_messageCbc, l_message, l_decrypted, l_key);
 	if(l_result == 1)
@@ -928,9 +915,6 @@ static int _FiSH_EncryptMsg_Internal(std::string& a_data)
 	std::string l_key, l_message, l_encrypted;
 	bool l_cbc;
 	if(!ParseMessageArgs(a_data, l_key, l_message, l_cbc))
-		return MIRC_RET_HALT;
-	const size_t l_maxLength = GetBlowIni()->MaxKeyLength(l_cbc);
-	if(l_key.size() > l_maxLength)
 		return MIRC_RET_HALT;
 	blowfish_encrypt_auto(l_cbc, l_message, l_encrypted, l_key);
 	if(l_encrypted.empty())

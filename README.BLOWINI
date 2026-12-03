@@ -71,8 +71,8 @@ This file explains all settings and their implications in blow.ini.
 		Default: 1
 		CBC keys are limited to 56 bytes. ECB keys are limited to 56 bytes by default or
 		72 bytes with this option set to 0 for compatibility with older clients.
-		FiSH rejects new keys above the active limit. For an existing longer key, FiSH
-		uses the leading bytes up to the current limit and leaves the stored key intact.
+		The limit is only checked when a key is set. Existing longer keys keep working
+		unchanged.
 		The cbc: prefix is a mode indicator and does not count toward the limit.
 
 	* Name: strict_cipher_mode
