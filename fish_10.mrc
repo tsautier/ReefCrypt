@@ -136,6 +136,45 @@ alias FiSH.usechankey {
   else echo -a ReefCrypt could not link %target to %source $+ .
 }
 
+; AEAD keys are stored per network as mIRC reports it ($network), like the DLL expects.
+alias -l fish10.aead.ready {
+  if ($hget(reefcrypt.fish.runtime,initialized)) && ($network != $null) && ($fish10.target.valid($1)) return $true
+  echo -a Usage $+ $chr(58) /FiSH. $+ $2 <channel or nick> (on the intended IRC network)
+  return $false
+}
+
+alias FiSH.setaeadkey {
+  var %target = $fish10.context($1)
+  if (!$fish10.aead.ready(%target,setaeadkey)) return
+  var %aead_key = $input(Enter the 64 hexadecimal characters of the shared AEAD key.,ep,$active,ReefCrypt)
+  if (%aead_key == $null) return
+  var %result = $dll(%FiSH_dll,FiSH_WriteAeadKey10,$network %target %aead_key)
+  unset %aead_key
+  if (%result == ok) echo -a ReefCrypt saved the AEAD key for %target on $network $+ .
+  else echo -a ReefCrypt could not save the AEAD key for %target $+ . It needs 64 hexadecimal characters and a writable blow.ini.
+}
+
+alias FiSH.genaeadkey {
+  var %target = $fish10.context($1)
+  if (!$fish10.aead.ready(%target,genaeadkey)) return
+  var %aead_key = $dll(%FiSH_dll,FiSH_GenAeadKey10,$network %target)
+  if ($len(%aead_key) != 64) {
+    unset %aead_key
+    echo -a ReefCrypt could not generate an AEAD key for %target $+ . Check that blow.ini is writable.
+    return
+  }
+  echo -ag ReefCrypt generated a new AEAD key for %target on $network $+ : %aead_key
+  echo -ag Give this key to the other participants over a separate secure channel. It is not shown again.
+  unset %aead_key
+}
+
+alias FiSH.removeaeadkey {
+  var %target = $fish10.context($1)
+  if (!$fish10.aead.ready(%target,removeaeadkey)) return
+  if ($dll(%FiSH_dll,FiSH_DelAeadKey10,$network %target) == ok) echo -a ReefCrypt removed the AEAD key for %target on $network $+ .
+  else echo -a ReefCrypt could not remove the AEAD key for %target $+ .
+}
+
 alias -l fish10.plain.prefix {
   var %prefix = $readini(%blow_ini,n,FiSH,plain_prefix)
   if (%prefix == $null) return $+(+p,$chr(32))
@@ -483,6 +522,10 @@ menu status,channel,query,nicklist {
   .$iif($fish10.menu.target($1),Show the key):FiSH.showkey $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Remove the key):FiSH.removekey $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Use another contact's key):fish10.menu.alias $fish10.menu.target($1)
+  .$iif($fish10.menu.target($1),AEAD)
+  ..Set AEAD key:FiSH.setaeadkey $fish10.menu.target($1)
+  ..Generate AEAD key:FiSH.genaeadkey $fish10.menu.target($1)
+  ..Remove AEAD key:FiSH.removeaeadkey $fish10.menu.target($1)
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),Start key exchange):keyx $fish10.menu.target($1)
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),CBC key exchange $fish10.contact.state($fish10.menu.target($1),dh1080_cbc,1)):fish10.contact.toggle $fish10.menu.target($1) dh1080_cbc 1
   .$iif($menu == channel,Topic encryption $fish10.contact.state($fish10.menu.target($1),encrypt_topic,0)):fish10.contact.toggle $fish10.menu.target($1) encrypt_topic 0

@@ -1,14 +1,115 @@
 #include "fish-internal.h"
+#include <cwchar>
+#include <string_view>
 #include <time.h>
+#include <openssl/crypto.h>
 
 #define INI_SECTION L"FiSH"
 
 static constexpr wchar_t ALIAS_ITEM[] = L"Alias";
+static constexpr wchar_t AEAD_KEY_ITEM[] = L"aead_key";
+static constexpr std::string_view AEAD_WRAP_PREFIX = "+OK ";
+
+template <typename String>
+static void WipeString(String& a_value)
+{
+	if(!a_value.empty())
+		OPENSSL_cleanse(a_value.data(), a_value.size() * sizeof(a_value[0]));
+	a_value.clear();
+}
+
 static constexpr int MAX_ALIAS_HOPS = 8;
 
 static bool IsAliasContact(const std::string& a_contact)
 {
 	return !a_contact.empty() && a_contact.find_first_of(": \t\r\n") == std::string::npos;
+}
+
+
+static bool IsAeadName(const std::string& a_name)
+{
+	if(a_name.empty())
+		return false;
+	for(unsigned char l_char : a_name)
+	{
+		if(l_char <= ' ' || l_char == ':' || l_char == 127)
+			return false;
+	}
+	return true;
+}
+
+
+// The socket and mIRC script supply the normalized NETWORK token. Reject
+// other input at the storage boundary so profile escaping cannot alias it.
+static bool IsAeadNetwork(const std::string& network)
+{
+	return !network.empty() && network.find_first_not_of(
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") == std::string::npos;
+}
+
+
+// Older profiles replace both square brackets with a tilde in section names.
+// Use a reserved section namespace for those three characters. All other
+// contacts keep their existing directly editable network:contact sections.
+static constexpr std::wstring_view AeadSectionPrefix = L":aead:";
+
+static std::string AeadSection(const std::string& network, const std::string& contact)
+{
+	if(contact.find_first_of("[]~") == std::string::npos)
+		return network + ":" + contact;
+	constexpr char digits[] = "0123456789abcdef";
+	std::string section = ":aead:" + network + ":";
+	for(unsigned char byte : contact)
+	{
+		if(byte >= 'A' && byte <= 'Z')
+			byte += 'a' - 'A';
+		section += digits[byte >> 4];
+		section += digits[byte & 15];
+	}
+	return section;
+}
+
+
+static std::wstring AeadSectionContact(std::wstring_view section, UINT codePage)
+{
+	const bool encoded = section.starts_with(AeadSectionPrefix);
+	if(encoded)
+		section.remove_prefix(AeadSectionPrefix.size());
+	const auto separator = section.find(L':');
+	if(separator == 0 || separator == std::wstring_view::npos)
+		return {};
+	const auto contact = section.substr(separator + 1);
+	if(!encoded)
+		return std::wstring(contact);
+
+	constexpr std::wstring_view digits = L"0123456789abcdef";
+	if(contact.size() % 2)
+		return {};
+	std::string bytes;
+	for(size_t i = 0; i < contact.size(); i += 2)
+	{
+		const auto high = digits.find(contact[i]);
+		const auto low = digits.find(contact[i + 1]);
+		if(high == digits.npos || low == digits.npos)
+			return {};
+		bytes += static_cast<char>((high << 4) | low);
+	}
+	return UnicodeFromCp(codePage, bytes);
+}
+
+
+static std::wstring FoldAeadTarget(std::wstring a_target)
+{
+	// For fail-closed detection, cover the legacy INI aliases as well as
+	// RFC 1459 equivalences. A match here never selects a key for encryption.
+	for(wchar_t& l_char : a_target)
+	{
+		if(l_char == L'[' || l_char == L']' || l_char == L'{' || l_char == L'}' || l_char == L'^')
+			l_char = L'~';
+		else if(l_char == L'\\')
+			l_char = L'|';
+	}
+	return a_target;
 }
 
 
@@ -302,7 +403,19 @@ bool CBlowIni::DeleteBlowKey(const std::string& a_name) const
 
 bool CBlowIni::DeleteBlowKey(const std::string& a_network, const std::string& a_contact) const
 {
-	bool l_result = DeleteBlowKey(a_network + ":" + a_contact);
+	const std::string l_section = a_network + ":" + a_contact;
+	bool l_result;
+	if(GetSectionValue(l_section, AEAD_KEY_ITEM).empty())
+	{
+		l_result = DeleteBlowKey(l_section);
+	}
+	else
+	{
+		// Legacy removal must preserve the independently provisioned AEAD key.
+		l_result = true;
+		for(const wchar_t* l_item : {L"key", L"cbc", L"date", ALIAS_ITEM})
+			l_result = SetSectionValue(l_section, l_item, nullptr) && l_result;
+	}
 
 	if(!m_noLegacy)
 	{
@@ -310,6 +423,100 @@ bool CBlowIni::DeleteBlowKey(const std::string& a_network, const std::string& a_
 	}
 
 	return l_result;
+}
+
+
+std::string CBlowIni::GetAeadKey(const std::string& a_network, const std::string& a_contact) const
+{
+	if(!IsAeadNetwork(a_network) || !IsAeadName(a_contact))
+		return {};
+	std::wstring l_stored = GetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM);
+	std::string l_value = UnicodeToCp(CP_UTF8, l_stored);
+	WipeString(l_stored);
+	if(!l_value.starts_with(AEAD_WRAP_PREFIX))
+		return l_value; // Raw hexadecimal entries from earlier versions remain readable.
+
+	// Wrapped like legacy keys with the blow.ini key.
+	std::string l_key;
+	const int l_result = blowfish_decrypt(l_value.substr(AEAD_WRAP_PREFIX.size()), l_key, m_iniBlowKey);
+	WipeString(l_value);
+	if(l_result != 0 || l_key.empty())
+	{
+		WipeString(l_key);
+		// Leave invalid nonempty material to the caller so an explicit opt-in fails closed.
+		return "invalid";
+	}
+	return l_key;
+}
+
+
+bool CBlowIni::HasAeadKeyForTarget(const std::string& a_contact) const
+{
+	if(!IsAeadName(a_contact))
+		return false;
+	const std::wstring l_target = FoldAeadTarget(UnicodeFromCp(m_noLegacy ? CP_UTF8 : CP_ACP, a_contact));
+	constexpr DWORD l_maxSize = 1024 * 1024;
+	std::vector<wchar_t> l_names(4096);
+	for(;;)
+	{
+		const DWORD l_size = static_cast<DWORD>(l_names.size());
+		const DWORD l_length = ::GetPrivateProfileSectionNamesW(l_names.data(), l_size, m_iniPath.c_str());
+		if(l_length == 0 && !m_iniPath.empty())
+		{
+			// A temporarily unreadable profile is not evidence that a target is unprotected.
+			const HANDLE l_file = ::CreateFileW(m_iniPath.c_str(), GENERIC_READ,
+				FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+				FILE_ATTRIBUTE_NORMAL, nullptr);
+			if(l_file == INVALID_HANDLE_VALUE)
+				return true;
+			::CloseHandle(l_file);
+		}
+		if(l_length < l_size - 2)
+			break;
+		if(l_size == l_maxSize)
+			return true; // Incomplete enumeration cannot rule out an AEAD contact.
+		l_names.resize(l_size * 2);
+	}
+
+	for(const wchar_t* l_section = l_names.data(); *l_section; l_section += std::wcslen(l_section) + 1)
+	{
+		const auto l_contact = FoldAeadTarget(AeadSectionContact(l_section, m_noLegacy ? CP_UTF8 : CP_ACP));
+		if(::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_contact.c_str(), -1,
+			l_target.c_str(), -1) != CSTR_EQUAL)
+			continue;
+		wchar_t l_value[2] = {};
+		if(::GetPrivateProfileStringW(l_section, AEAD_KEY_ITEM, L"", l_value, _countof(l_value), m_iniPath.c_str()))
+			return true;
+	}
+	return false;
+}
+
+
+bool CBlowIni::SetAeadKey(const std::string& a_network, const std::string& a_contact,
+	const std::string& a_hex) const
+{
+	if(!IsAeadNetwork(a_network) || !IsAeadName(a_contact))
+		return false;
+	if(!a_hex.empty() && (a_hex.size() != 64 || a_hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos
+		|| a_hex.find_first_not_of('0') == std::string::npos))
+		return false;
+
+	if(a_hex.empty())
+		return SetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM, nullptr);
+
+	// Store the key wrapped with the blow.ini key, like legacy keys.
+	std::string l_wrapped;
+	if(!blowfish_encrypt(a_hex, l_wrapped, m_iniBlowKey) || l_wrapped.empty())
+	{
+		WipeString(l_wrapped);
+		return false; // Never store an unwrapped or empty key.
+	}
+	l_wrapped.insert(0, AEAD_WRAP_PREFIX);
+	std::wstring l_value(l_wrapped.begin(), l_wrapped.end());
+	WipeString(l_wrapped);
+	const bool l_success = SetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM, l_value.c_str());
+	WipeString(l_value);
+	return l_success;
 }
 
 

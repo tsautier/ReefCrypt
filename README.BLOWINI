@@ -47,6 +47,29 @@ This file explains all settings and their implications in blow.ini.
 		Defines the position where the string from mark_encrypted will be added to the crypted message.
 		1 means append, 2 means prepend and 0 disables the crypt mark entirely.
 
+	* Name: aead_mark
+		Value: Mark string for authenticated AEAD messages
+		Default: [AEAD]
+		FiSH always puts this mark and a space in front of every incoming message that it has
+		authenticated and decrypted with an aead_key. It cannot be disabled; an empty value uses
+		the default. You can use $chr(N) and $+ (mIRC syntax) here. Choose something that is easy
+		to recognize. mark_encrypted and mark_position do not apply to AEAD messages.
+
+	* Name: aead_unauthenticated_mark
+		Value: Mark string for unauthenticated messages in AEAD conversations
+		Default: [UNAUTHENTICATED]
+		In a conversation with an aead_key on the current network, FiSH puts this mark and a space
+		in front of every incoming PRIVMSG or action that is not an authenticated AEAD message:
+		ordinary plaintext, legacy ECB/CBC ciphertext (left encrypted), and AEAD frames that fail
+		authentication, freshness or replay checks (left encrypted). Anyone on IRC can send such
+		text. An empty value uses the default.
+
+	* Name: aead_drop_plaintext
+		Value: 0 or 1
+		Default: 0
+		Set to 1 to drop, instead of marking, the incoming messages described for
+		aead_unauthenticated_mark. Other CTCP requests, NOTICE and TOPIC are not affected.
+
 	* Name: MyIP_service
 		Value: a URL
 		Default: (no default)
@@ -97,6 +120,37 @@ This file explains all settings and their implications in blow.ini.
 		contact's key and CBC mode into the target section. Existing entries are still read and
 		followed (up to 8 hops). If an alias does not lead to a key, FiSH blocks outgoing messages
 		to that contact instead of sending them unencrypted. Setting a key explicitly replaces the alias.
+
+	* Name: aead_key
+		Value: a securely generated 32-byte shared key encoded as exactly 64 hexadecimal characters
+		Default: (disabled)
+		Set this only in a network-specific section such as [EFNet:#fish10]. Every participant must
+		explicitly configure the same key for the conversation using FiSH AEAD-compatible software.
+		Share it through a separate secure channel and generate a fresh key for each conversation.
+		All holders of a shared key can read and create messages for that conversation. Use a new
+		key when the set of trusted participants changes or when a key may have been exposed.
+		FiSH looks up this setting directly. NickTracker, aliases, legacy sections and DH1080 do
+		not provision it. FiSH blocks outgoing messages for the configured contact if a nonempty key
+		is invalid. FiSH decrypts only authenticated AEAD messages for a configured contact and
+		marks them with aead_mark. Legacy ciphertext stays encrypted. Incoming plaintext, legacy
+		ciphertext and rejected frames are marked with aead_unauthenticated_mark, or dropped if
+		aead_drop_plaintext is 1. Senders and receivers need clocks within about 10 minutes of
+		each other, as older or newer messages are rejected.
+		AEAD v1 applies to regular PRIVMSG text. CTCP and CPRIVMSG to AEAD contacts are blocked.
+		NOTICE and TOPIC retain their existing settings.
+		Use a native IRC TCP or TLS connection with FiSH loaded. If a configured target cannot be
+		matched to its network or spelling, FiSH blocks the send. See docs/fish-aead-v1.md.
+		In mIRC, select Set AEAD key in the FiSH menu or enter /FiSH.setaeadkey <contact> to open
+		a masked prompt. Generate AEAD key or /FiSH.genaeadkey <contact> creates a new random key,
+		stores it and shows it once in the active window (not logged) so you can share it.
+		Remove AEAD key or /FiSH.removeaeadkey <contact> removes only the AEAD key.
+		An all-zero key is rejected. Sending a NOTICE to an AEAD contact shows a warning, as
+		NOTICE is not AEAD-protected.
+		FiSH stores new AEAD keys as "+OK " followed by the key wrapped with the blow.ini key, the
+		same way it stores legacy keys. Existing entries with 64 raw hexadecimal characters are still
+		read. Unless the blow.ini key built into the DLL has been customized, this wrapping is only
+		obfuscation, so restrict file and backup access to your account and anyone you explicitly
+		trust to manage the key.
 
 	* Name: cbc
 		Value: 0 or 1
