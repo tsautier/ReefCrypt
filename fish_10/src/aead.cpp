@@ -370,6 +370,7 @@ bool ParseKey(std::string_view hex, Key& key)
 	if (hex.size() != key.size() * 2)
 		return false;
 	SensitiveBytes<32> parsed;
+	unsigned char any = 0;
 	for (std::size_t i = 0; i < parsed.bytes.size(); ++i)
 	{
 		const int high = HexValue(hex[i * 2]);
@@ -377,8 +378,40 @@ bool ParseKey(std::string_view hex, Key& key)
 		if (high < 0 || low < 0)
 			return false;
 		parsed.bytes[i] = static_cast<unsigned char>((high << 4) | low);
+		any |= parsed.bytes[i];
 	}
+	// An all-zero key is a placeholder, never a generated secret.
+	if (any == 0)
+		return false;
 	key = parsed.bytes;
+	return true;
+}
+
+bool GenerateKeyHex(std::string& hex)
+{
+	const ErrorQueueScope errors;
+	SensitiveBytes<32> key;
+	unsigned char any = 0;
+	do
+	{
+		if (RAND_bytes(key.bytes.data(), static_cast<int>(key.bytes.size())) != 1)
+			return false;
+		any = 0;
+		for (const auto byte : key.bytes)
+			any |= byte;
+	} while (any == 0);
+
+	constexpr std::string_view Digits = "0123456789abcdef";
+	std::string encoded(key.bytes.size() * 2, '0');
+	for (std::size_t i = 0; i < key.bytes.size(); ++i)
+	{
+		encoded[i * 2] = Digits[key.bytes[i] >> 4];
+		encoded[i * 2 + 1] = Digits[key.bytes[i] & 15];
+	}
+	if (!hex.empty())
+		OPENSSL_cleanse(hex.data(), hex.size());
+	hex.swap(encoded);
+	OPENSSL_cleanse(encoded.data(), encoded.size());
 	return true;
 }
 

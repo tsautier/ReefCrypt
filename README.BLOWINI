@@ -141,7 +141,11 @@ This file explains all settings and their implications in blow.ini.
 		Use a native IRC TCP or TLS connection with FiSH loaded. If a configured target cannot be
 		matched to its network or spelling, FiSH blocks the send. See docs/fish-aead-v1.md.
 		In mIRC, select Set AEAD key in the FiSH menu or enter /FiSH.setaeadkey <contact> to open
-		a masked prompt. Remove AEAD key or /FiSH.removeaeadkey <contact> removes only the AEAD key.
+		a masked prompt. Generate AEAD key or /FiSH.genaeadkey <contact> creates a new random key,
+		stores it and shows it once in the active window (not logged) so you can share it.
+		Remove AEAD key or /FiSH.removeaeadkey <contact> removes only the AEAD key.
+		An all-zero key is rejected. Sending a NOTICE to an AEAD contact shows a warning, as
+		NOTICE is not AEAD-protected.
 		FiSH stores new AEAD keys as "+OK " followed by the key wrapped with the blow.ini key, the
 		same way it stores legacy keys. Existing entries with 64 raw hexadecimal characters are still
 		read. Unless the blow.ini key built into the DLL has been customized, this wrapping is only

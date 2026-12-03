@@ -385,6 +385,8 @@ void CheckUnavailableProvider(const Key& key)
 	const auto priorError = ERR_peek_error();
 	Require(!SealFromPeer(key, "fail closed", frame) && ERR_get_error() == priorError && ERR_peek_error() == 0,
 		"RNG failure disturbed a preexisting OpenSSL error");
+	std::string hex = "unchanged";
+	Require(!GenerateKeyHex(hex) && hex == "unchanged", "Key generation returned output when the RNG was unavailable");
 	std::cout << "FiSH AEAD unavailable-provider test passed\n";
 }
 }
@@ -397,6 +399,7 @@ int main(int argc, char** argv)
 	const Key original = key;
 	Require(!ParseKey("ABC123", key) && key == original, "Reject a short key without changing output");
 	Require(!ParseKey(std::string(64, 'z'), key) && key == original, "Reject nonhexadecimal key without changing output");
+	Require(!ParseKey(std::string(64, '0'), key) && key == original, "Reject an all-zero key without changing output");
 	test::UsePeer(ReceiverPeer);
 	if (argc == 2 && std::string_view(argv[1]) == "--state-boundaries")
 	{
@@ -416,6 +419,11 @@ int main(int argc, char** argv)
 		return 0;
 	}
 	CheckRfc8439();
+	std::string generated;
+	std::string generatedAgain;
+	Key parsed{};
+	Require(GenerateKeyHex(generated) && generated.size() == 64 && ParseKey(generated, parsed)
+		&& GenerateKeyHex(generatedAgain) && generated != generatedAgain, "Generated keys are invalid or repeated");
 	CheckGolden(key);
 	CheckLimits(key);
 	CheckFreshness(key);

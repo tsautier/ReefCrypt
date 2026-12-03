@@ -19,8 +19,11 @@ inline constexpr std::int64_t FreshnessWindowSeconds = 600;
 // Replay state retained per conversation key. The least recently used session is evicted.
 inline constexpr std::size_t MaxReplayEpochsPerKey = 256;
 
-// Parse exactly 32 hexadecimal bytes. Output arguments are assigned on success only.
+// Parse exactly 32 hexadecimal bytes that are not all zero.
+// Output arguments are assigned on success only.
 bool ParseKey(std::string_view hex, Key& key);
+// Generate a new random conversation key as 64 lowercase hexadecimal characters.
+bool GenerateKeyHex(std::string& hex);
 bool Seal(const Key& key, std::string_view plaintext, std::string& frame);
 
 // Open authenticates the entire frame, rejects frames outside the freshness window,

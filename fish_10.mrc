@@ -179,6 +179,23 @@ alias FiSH.setaeadkey {
 }
 
 
+alias FiSH.genaeadkey {
+  if (($0 != 1) || (!$network)) {
+    echo $color(Mode text) -at *** FiSH: Use /FiSH.genaeadkey target on the intended IRC network.
+    return
+  }
+  var %aead_key = $dll(%FiSH_dll,FiSH_GenAeadKey10,$network $1)
+  if ($len(%aead_key) != 64) {
+    unset %aead_key
+    echo $color(Mode text) -at *** FiSH: Could not generate an AEAD key. Check that FiSH is loaded and blow.ini is writable.
+    return
+  }
+  echo $color(Mode text) -atg *** FiSH: New AEAD key set for $1 on $network $+ : %aead_key
+  echo $color(Mode text) -atg *** FiSH: Give this key to the other participants over a separate secure channel. It is not shown again.
+  unset %aead_key
+}
+
+
 alias FiSH.removeaeadkey {
   if (($0 != 1) || (!$network)) {
     echo $color(Mode text) -at *** FiSH: Use /FiSH.removeaeadkey target on the intended IRC network.
@@ -269,6 +286,7 @@ menu channel {
   .Set new key (UTF-8) :FiSH.setkey_utf8 $chan $?
   .Remove key :FiSH.removekey $chan
   .Set AEAD key :FiSH.setaeadkey $chan
+  .Generate AEAD key :FiSH.genaeadkey $chan
   .Remove AEAD key :FiSH.removeaeadkey $chan
 }
 
@@ -282,6 +300,7 @@ menu query {
   .Set new key (UTF-8) :FiSH.setkey_utf8 $1 $?
   .Remove key :FiSH.removekey $1
   .Set AEAD key :FiSH.setaeadkey $1
+  .Generate AEAD key :FiSH.genaeadkey $1
   .Remove AEAD key :FiSH.removeaeadkey $1
 }
 
@@ -296,6 +315,7 @@ menu nicklist {
   .Remove key :FiSH.removekey $1
   .Use same key as $chan :FiSH.usechankey $1 $chan
   .Set AEAD key :FiSH.setaeadkey $1
+  .Generate AEAD key :FiSH.genaeadkey $1
   .Remove AEAD key :FiSH.removeaeadkey $1
 }
 

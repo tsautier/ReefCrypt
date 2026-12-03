@@ -14,6 +14,8 @@ int main()
 		assert(!ini.SetAeadKey(network, "normal", first));
 		assert(ini.GetAeadKey(network, "normal").empty());
 	}
+	assert(!ini.SetAeadKey("net-a", "normal", std::string(64, '0')));
+	assert(ini.GetAeadKey("net-a", "normal").empty());
 	assert(ini.SetAeadKey("net-a", "normal", first));
 	assert(ini.SetAeadKey("net.a", "normal", second));
 	assert(ini.GetAeadKey("net-a", "normal") == first);

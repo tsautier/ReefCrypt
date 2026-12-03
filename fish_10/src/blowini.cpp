@@ -478,7 +478,8 @@ bool CBlowIni::SetAeadKey(const std::string& a_network, const std::string& a_con
 {
 	if(!IsAeadNetwork(a_network) || !IsAeadName(a_contact))
 		return false;
-	if(!a_hex.empty() && (a_hex.size() != 64 || a_hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos))
+	if(!a_hex.empty() && (a_hex.size() != 64 || a_hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos
+		|| a_hex.find_first_not_of('0') == std::string::npos))
 		return false;
 
 	if(a_hex.empty())

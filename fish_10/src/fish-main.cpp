@@ -587,13 +587,35 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 		return nullptr;
 	const auto l_cmd = l_line.substr(l_cmdStart, l_cmdEnd - l_cmdStart);
 	const bool l_privmsg = l_cmd.size() == 7 && !_strnicmp(l_cmd.data(), "PRIVMSG", 7);
-	if(!l_privmsg && !(l_cmd.size() == 8 && !_strnicmp(l_cmd.data(), "CPRIVMSG", 8)))
+	const bool l_notice = l_cmd.size() == 6 && !_strnicmp(l_cmd.data(), "NOTICE", 6);
+	if(!l_privmsg && !l_notice && !(l_cmd.size() == 8 && !_strnicmp(l_cmd.data(), "CPRIVMSG", 8)))
 		return nullptr;
 	const size_t l_targetStart = l_line.find_first_not_of(' ', l_cmdEnd);
 	if(l_targetStart == std::string_view::npos)
 		return nullptr;
 	const size_t l_targetEnd = l_line.find(' ', l_targetStart);
 	const auto l_targets = l_line.substr(l_targetStart, l_targetEnd - l_targetStart);
+
+	if(l_notice)
+	{
+		// NOTICE keeps its legacy settings in v1, so it is not AEAD-protected.
+		// Warn instead of letting the user assume otherwise.
+		for(size_t l_start = 0, l_comma; l_start <= l_targets.size(); l_start = l_comma + 1)
+		{
+			l_comma = l_targets.find(',', l_start);
+			const auto l_target = l_targets.substr(l_start, l_comma - l_start);
+			const auto l_contact = AeadTarget(l_target);
+			if(a_ini.HasAeadKeyForTarget(std::string(l_target))
+				|| (l_contact != l_target && a_ini.HasAeadKeyForTarget(std::string(l_contact))))
+			{
+				s_aeadError.store("FiSH AEAD: warning, NOTICE is not protected by AEAD. Legacy settings apply to it.");
+				break;
+			}
+			if(l_comma == std::string_view::npos)
+				break;
+		}
+		return nullptr;
+	}
 
 	const std::string l_network = AeadNetworkName(SocketNetwork(a_socket));
 	std::string l_keyHex;
@@ -621,20 +643,27 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	if(l_keyHex.empty())
 		return nullptr;
 
+	const auto l_reject = [&l_keyHex](const char* a_reason) {
+		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
+		return DropAeadMessage(a_reason);
+	};
 	if(!a_ini.GetBool(L"process_outgoing", true))
-		return DropAeadMessage("FiSH AEAD: message blocked because outgoing encryption is disabled.");
+		return l_reject("FiSH AEAD: message blocked because outgoing encryption is disabled.");
 	const size_t l_bodyStart = l_line.find_first_not_of(' ', l_targetEnd);
 	if(!l_privmsg || l_targets.find(',') != std::string_view::npos || l_bodyStart == std::string_view::npos)
-		return DropAeadMessage("FiSH AEAD: unsupported IRC message format.");
+		return l_reject("FiSH AEAD: unsupported IRC message format.");
 	const bool l_hasColon = l_line[l_bodyStart] == ':';
 	const auto l_plaintext = l_line.substr(l_bodyStart + l_hasColon);
 	if(l_plaintext.empty() || l_plaintext.front() == 0x01
 		|| (!l_hasColon && l_plaintext.find(' ') != std::string_view::npos))
-		return DropAeadMessage("FiSH AEAD: unsupported IRC message format.");
+		return l_reject("FiSH AEAD: unsupported IRC message format.");
 
 	fish_aead::Key l_key{};
 	std::string l_frame;
-	if(!fish_aead::ParseKey(l_keyHex, l_key) || !fish_aead::Seal(l_key, l_plaintext, l_frame))
+	const bool l_sealed = fish_aead::ParseKey(l_keyHex, l_key) && fish_aead::Seal(l_key, l_plaintext, l_frame);
+	OPENSSL_cleanse(l_key.data(), l_key.size());
+	OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
+	if(!l_sealed)
 		return DropAeadMessage("FiSH AEAD: message could not be encrypted.");
 
 	// Reserve space for the server's :nick!user@host prefix on a relayed line.
@@ -921,14 +950,43 @@ static bool DecodeKeyToAnsi(std::string& a_key)
 }
 
 
+static void WipeArgs(string_vector& a_args)
+{
+	for(auto& l_arg : a_args)
+	{
+		if(!l_arg.empty())
+			OPENSSL_cleanse(l_arg.data(), l_arg.size());
+	}
+}
+
+
 MIRC_DLL_EXPORT(FiSH_WriteAeadKey10)
 {
 	if(!data || !*data)
 		return MIRC_RET_HALT;
-	const auto l_args = SplitString(data, " ");
+	auto l_args = SplitString(data, " ");
+	// mIRC passes the key in its data buffer. Overwrite it before returning.
+	OPENSSL_cleanse(data, strnlen(data, s_maxMircReturnBytes));
 	const bool l_success = s_engineRegistered.load() && l_args.size() == 3
 		&& GetBlowIni()->SetAeadKey(AeadNetworkName(l_args[0]), l_args[1], l_args[2]);
+	WipeArgs(l_args);
 	strcpy_s(data, s_maxMircReturnBytes, l_success ? "ok" : "error");
+	return MIRC_RET_DATA_RETURN;
+}
+
+
+// in: "<network> <target>", out: the new 64-character hexadecimal key or "error"
+MIRC_DLL_EXPORT(FiSH_GenAeadKey10)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	std::string l_hex;
+	const bool l_success = s_engineRegistered.load() && l_args.size() == 2 && fish_aead::GenerateKeyHex(l_hex)
+		&& GetBlowIni()->SetAeadKey(AeadNetworkName(l_args[0]), l_args[1], l_hex);
+	strcpy_s(data, s_maxMircReturnBytes, l_success ? l_hex.c_str() : "error");
+	if(!l_hex.empty())
+		OPENSSL_cleanse(l_hex.data(), l_hex.size());
 	return MIRC_RET_DATA_RETURN;
 }
 
