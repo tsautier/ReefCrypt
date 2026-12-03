@@ -47,6 +47,29 @@ This file explains all settings and their implications in blow.ini.
 		Defines the position where the string from mark_encrypted will be added to the crypted message.
 		1 means append, 2 means prepend and 0 disables the crypt mark entirely.
 
+	* Name: aead_mark
+		Value: Mark string for authenticated AEAD messages
+		Default: [AEAD]
+		FiSH always puts this mark and a space in front of every incoming message that it has
+		authenticated and decrypted with an aead_key. It cannot be disabled; an empty value uses
+		the default. You can use $chr(N) and $+ (mIRC syntax) here. Choose something that is easy
+		to recognize. mark_encrypted and mark_position do not apply to AEAD messages.
+
+	* Name: aead_unauthenticated_mark
+		Value: Mark string for unauthenticated messages in AEAD conversations
+		Default: [UNAUTHENTICATED]
+		In a conversation with an aead_key on the current network, FiSH puts this mark and a space
+		in front of every incoming PRIVMSG or action that is not an authenticated AEAD message:
+		ordinary plaintext, legacy ECB/CBC ciphertext (left encrypted), and AEAD frames that fail
+		authentication, freshness or replay checks (left encrypted). Anyone on IRC can send such
+		text. An empty value uses the default.
+
+	* Name: aead_drop_plaintext
+		Value: 0 or 1
+		Default: 0
+		Set to 1 to drop, instead of marking, the incoming messages described for
+		aead_unauthenticated_mark. Other CTCP requests, NOTICE and TOPIC are not affected.
+
 	* Name: MyIP_service
 		Value: a URL
 		Default: (no default)
@@ -108,8 +131,11 @@ This file explains all settings and their implications in blow.ini.
 		key when the set of trusted participants changes or when a key may have been exposed.
 		FiSH looks up this setting directly. NickTracker, aliases, legacy sections and DH1080 do
 		not provision it. FiSH blocks outgoing messages for the configured contact if a nonempty key
-		is invalid. FiSH decrypts only authenticated AEAD messages for a configured contact.
-		Legacy ciphertext stays encrypted and incoming plaintext remains visible as plaintext.
+		is invalid. FiSH decrypts only authenticated AEAD messages for a configured contact and
+		marks them with aead_mark. Legacy ciphertext stays encrypted. Incoming plaintext, legacy
+		ciphertext and rejected frames are marked with aead_unauthenticated_mark, or dropped if
+		aead_drop_plaintext is 1. Senders and receivers need clocks within about 10 minutes of
+		each other, as older or newer messages are rejected.
 		AEAD v1 applies to regular PRIVMSG text. CTCP and CPRIVMSG to AEAD contacts are blocked.
 		NOTICE and TOPIC retain their existing settings.
 		Use a native IRC TCP or TLS connection with FiSH loaded. If a configured target cannot be

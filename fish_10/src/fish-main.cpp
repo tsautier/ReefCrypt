@@ -4,6 +4,7 @@
 #include "aead.h"
 #include <atomic>
 #include <thread>
+#include <openssl/crypto.h>
 
 static CRITICAL_SECTION s_iniLock;
 
@@ -82,6 +83,56 @@ static char* DropAeadMessage(const char* a_reason)
 }
 
 
+// Read a display mark from [FiSH]. mIRC $chr(N) and $+ syntax is supported.
+static std::string IniMark(const CBlowIni& a_ini, const wchar_t* a_key)
+{
+	const std::wstring l_markWide = a_ini.GetStringW(a_key);
+	std::string l_mark;
+
+	if(a_ini.NoLegacy())
+	{
+		std::string l_markDumb;
+		// if the .ini file is UTF-8 encoded, UnicodeToCp would double-encode
+		// the characters, so try this dumbfolded approach of conversion.
+
+		for (const wchar_t ch : l_markWide)
+		{
+			if(ch && ch <= std::numeric_limits<unsigned char>::max()) l_markDumb += (unsigned char)ch;
+		}
+
+		if(l_markDumb.empty() || !Utf8Validate(l_markDumb.c_str()))
+		{
+			l_mark = UnicodeToCp(CP_UTF8, l_markWide);
+		}
+		else
+		{
+			l_mark = l_markDumb;
+		}
+	}
+	else
+	{
+		l_mark = UnicodeToCp(CP_UTF8, l_markWide);
+	}
+
+	return SimpleMIRCParser(l_mark);
+}
+
+
+// AEAD marks cannot be disabled. An empty or missing setting uses the default.
+static std::string AeadMark(const CBlowIni& a_ini)
+{
+	const std::string l_mark = IniMark(a_ini, L"aead_mark");
+	return l_mark.find_first_not_of(' ') == std::string::npos ? "[AEAD]" : l_mark;
+}
+
+
+static std::string UnauthenticatedMark(const CBlowIni& a_ini)
+{
+	const std::string l_mark = IniMark(a_ini, L"aead_unauthenticated_mark");
+	return l_mark.find_first_not_of(' ') == std::string::npos ? "[UNAUTHENTICATED]" : l_mark;
+}
+
+
 /* called from fish_inject.dll */
 char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
@@ -134,9 +185,10 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		}
 	}
 
-	// quick exit to save some CPU cycles:
+	// quick exit to save some CPU cycles. Plaintext PRIVMSG lines continue
+	// so that plaintext in an AEAD conversation can be marked as unauthenticated.
 	if(!strstr(a_line, "+OK ") && !strstr(a_line, "mcps ")
-		&& !strstr(a_line, fish_aead::Marker.data()))
+		&& !strstr(a_line, fish_aead::Marker.data()) && !strstr(l_afterTag, " PRIVMSG "))
 		return nullptr;
 
 	const auto l_ini = GetBlowIni();
@@ -208,8 +260,8 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		return nullptr;
 
 	// check if +OK is in the message part of the line:
-	if(l_message.find("+OK ") == std::string::npos && l_message.find("mcps ") == std::string::npos
-		&& !l_message.starts_with(fish_aead::Marker))
+	const bool l_legacyCipher = l_message.find("+OK ") != std::string::npos || l_message.find("mcps ") != std::string::npos;
+	if(!l_legacyCipher && !l_message.starts_with(fish_aead::Marker) && _stricmp(l_cmd.c_str(), "PRIVMSG"))
 		return nullptr;
 
 	enum {
@@ -364,21 +416,50 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		std::string l_aeadKey = l_explicitChannel ? l_ini->GetAeadKey(l_network, l_ircTarget) : std::string();
 		if(l_aeadKey.empty())
 			l_aeadKey = l_ini->GetAeadKey(l_network, l_contact);
-		if(l_message.starts_with(fish_aead::Marker))
+		const bool l_aeadFrame = l_message.starts_with(fish_aead::Marker);
+		if(l_aeadFrame)
 		{
 			const size_t l_payload = l_tag.size() + l_msgPos;
 			const auto l_frame = WithoutIrcTerminator(std::string_view(a_line + l_payload, a_len - l_payload));
 			fish_aead::Key l_key{};
 			std::string l_plaintext;
-			if(!l_leading.empty() || l_line.size() + 2 > 512
-				|| !fish_aead::ParseKey(l_aeadKey, l_key) || !fish_aead::Open(l_key, l_frame, l_plaintext)
-				|| l_plaintext.front() == 0x01)
-				return nullptr;
-			return CopyIrcLine(l_tag + l_line.substr(0, l_msgPos) + l_plaintext + "\n");
+			const bool l_opened = l_leading.empty() && l_line.size() + 2 <= 512
+				&& fish_aead::ParseKey(l_aeadKey, l_key) && fish_aead::Open(l_key, l_frame, l_plaintext)
+				&& l_plaintext.front() != 0x01;
+			OPENSSL_cleanse(l_key.data(), l_key.size());
+			OPENSSL_cleanse(l_aeadKey.data(), l_aeadKey.size());
+			if(l_opened)
+			{
+				// Authenticated lines always carry a mark that ordinary text cannot obtain
+				// from FiSH, so that they can be told apart from injected plaintext.
+				return CopyIrcLine(l_tag + l_line.substr(0, l_msgPos) + AeadMark(*l_ini) + " " + l_plaintext + "\n");
+			}
 		}
-		if(!l_aeadKey.empty() || l_ini->HasAeadKeyForTarget(l_contact)
-			|| (l_explicitChannel && l_ircTarget != l_contact && l_ini->HasAeadKeyForTarget(l_ircTarget)))
-			return nullptr; // Keep legacy ciphertext opaque in an AEAD conversation.
+		// Plaintext lookups stay cheap. Ciphertext also checks for keys on other networks.
+		const bool l_aeadConversation = !l_aeadKey.empty() || ((l_legacyCipher || l_aeadFrame)
+			&& (l_ini->HasAeadKeyForTarget(l_contact)
+			|| (l_explicitChannel && l_ircTarget != l_contact && l_ini->HasAeadKeyForTarget(l_ircTarget))));
+		OPENSSL_cleanse(l_aeadKey.data(), l_aeadKey.size());
+		if(l_aeadConversation)
+		{
+			// Anything else in an AEAD conversation, including legacy ciphertext and
+			// frames that fail authentication, stays opaque and is marked or dropped.
+			if(l_ini->GetBool(L"aead_drop_plaintext", false))
+				return CopyIrcLine({});
+			std::string l_text = l_message;
+			std::string l_action;
+			if(l_text.starts_with("\x01""ACTION "))
+			{
+				l_action = "\x01""ACTION ";
+				l_text.erase(0, l_action.size());
+			}
+			else if(l_text.starts_with('\x01'))
+				return nullptr; // Leave other CTCP requests to mIRC.
+			return CopyIrcLine(l_tag + l_line.substr(0, l_msgPos) + l_leading + l_action
+				+ UnauthenticatedMark(*l_ini) + " " + l_text + "\n");
+		}
+		if(l_aeadFrame || !l_legacyCipher)
+			return nullptr;
 	}
 
 	if(l_cmd_type == CMD_PRIVMSG && l_message.find("\x01""ACTION ") == 0)
@@ -454,35 +535,7 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 			int l_markPos = l_ini->GetInt(L"mark_position"); // 1 = append, 2 = prepend, 0 = disabled
 			if(l_markPos > 0 && l_markPos <= 2)
 			{
-				const std::wstring l_markWide = l_ini->GetStringW(L"mark_encrypted");
-				std::string l_mark;
-
-				if(l_ini->NoLegacy())
-				{
-					std::string l_markDumb;
-					// if the .ini file is UTF-8 encoded, UnicodeToCp would double-encode
-					// the characters, so try this dumbfolded approach of conversion.
-
-					for (const wchar_t ch : l_markWide)
-					{
-						if(ch && ch <= std::numeric_limits<unsigned char>::max()) l_markDumb += (unsigned char)ch;
-					}
-
-					if(l_markDumb.empty() || !Utf8Validate(l_markDumb.c_str()))
-					{
-						l_mark = UnicodeToCp(CP_UTF8, l_markWide);
-					}
-					else
-					{
-						l_mark = l_markDumb;
-					}
-				}
-				else
-				{
-					l_mark = UnicodeToCp(CP_UTF8, l_markWide);
-				}
-
-				l_mark = SimpleMIRCParser(l_mark);
+				const std::string l_mark = IniMark(*l_ini, L"mark_encrypted");
 
 				if(l_markPos == 1)
 					l_newMsg.append(l_mark);
