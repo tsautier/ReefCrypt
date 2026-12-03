@@ -142,8 +142,8 @@ not if they do.
 
 ## ABOUT
 
-ReefCrypt's `fish_10.mrc` is a new implementation of the mIRC integration, based on
-the observable behavior and the public DLL interface of FiSH 10. It retains the
+ReefCrypt's `fish_10.mrc` is derived from the FiSH 10 script (by flakes, itself based
+on FiSH 1.30 by RXD), restructured for ReefCrypt. It retains the
 script filename, the `/FiSH.*` and `/keyx` commands, the existing `blow.ini` profiles,
 and DH1080 key exchange with ECB and optional CBC negotiation.
 

@@ -1,3 +1,10 @@
+;**************
+;* FiSH 10 mIRC Script - Hugely based on FiSH v1.30 *
+;**************
+; "FiSH 10" by the way means "FiSH 2" in binary, and the year is 2010, therefore "FiSH 10".
+; FiSH 1.30 was written by RXD. FiSH 10 is by flakes: https://github.com/flakes/mirc_fish_10
+; This script is derived from the FiSH 10 script and adapted for ReefCrypt.
+;
 ; ReefCrypt mIRC control script. The DLLs handle IRC encryption and decryption.
 ; The script manages keys, preferences, DH1080 notices and local display.
 
@@ -178,8 +185,19 @@ alias -l fish10.dh.public.valid {
 }
 
 alias -l fish10.dh.peer.valid {
-  if (($1 == $me) || ($1 == $null) || ($left($1,1) isin $gettok($chantypes,2,61))) return $false
+  if (($1 == $me) || ($1 == $null)) return $false
+  var %types = $iif($chantypes != $null,$chantypes,$chr(35) $+ $chr(38))
+  if ($left($1,1) isin %types) return $false
   return $iif($regex($1,/^[^!@=+%~#&$:\x2c*?\x00-\x20\x7f]+$/),$true,$false)
+}
+
+alias -l fish10.dh.timer {
+  return $+(fish10dh.,$cid,.,$sha256($lower($1)))
+}
+
+alias -l fish10.dh.expire {
+  if ($hget(reefcrypt.fish.pending,$1)) return
+  echo -a ReefCrypt key exchange with $2 timed out.
 }
 
 alias keyx FiSH.DH1080_INIT $1
@@ -204,14 +222,18 @@ alias FiSH.DH1080_INIT {
   var %cbc = $fish10.cbc.offer(%peer)
   ; Pending private keys live for 120 seconds in memory and are never written to disk.
   hadd -mu120 reefcrypt.fish.pending %item $gettok(%pair,1,32) %cbc
+  .timer $+ $fish10.dh.timer(%peer) 1 121 fish10.dh.expire %item %peer
   .notice %peer DH1080_INIT $gettok(%pair,2,32) $iif(%cbc == 1,CBC)
   echo -a ReefCrypt started a key exchange with %peer $+ .
 }
 
 on ^*:NOTICE:DH1080_*:?:{
   if (($1 !== DH1080_INIT) && ($1 !== DH1080_FINISH)) return
-  if (!$regex($parms,/^DH1080_(?:INIT|FINISH) [A-Za-z0-9+\/]+(?: CBC)?\z/)) return
-  if (!$fish10.dh.public.valid($2)) || (!$fish10.dh.peer.valid($nick)) return
+  if (!$fish10.dh.peer.valid($nick)) return
+  if (!$regex($1-,/^DH1080_(?:INIT|FINISH) [A-Za-z0-9+\/]+(?: CBC)?\z/)) || (!$fish10.dh.public.valid($2)) {
+    echo -a ReefCrypt ignored an invalid DH1080 public key from $nick $+ .
+    return
+  }
   if (!$hget(reefcrypt.fish.runtime,initialized)) || ($fish10.network == $null) return
   haltdef
   fish10.dh.receive $nick $1 $2 $iif($3 === CBC,1,0)
@@ -221,8 +243,14 @@ alias -l fish10.dh.receive {
   var %item = $fish10.pending.item($1)
   var %pending = $hget(reefcrypt.fish.pending,%item)
   if ($2 === DH1080_FINISH) {
-    if (%pending == $null) return
-    if ($4 == 1) && ($gettok(%pending,2,32) != 1) return
+    if (%pending == $null) {
+      echo -a ReefCrypt ignored an unexpected DH1080 reply from $1 $+ .
+      return
+    }
+    if ($4 == 1) && ($gettok(%pending,2,32) != 1) {
+      echo -a ReefCrypt ignored a DH1080 reply from $1 $+ : unexpected CBC mode.
+      return
+    }
     var %private = $gettok(%pending,1,32)
   }
   else {
@@ -233,10 +261,17 @@ alias -l fish10.dh.receive {
     if (!$fish10.dh.public.valid(%public)) return
   }
   var %secret = $dll(%FiSH_dll,DH1080_comp,%private $3)
-  if (%secret == $null) return
+  if (%secret == $null) {
+    echo -a ReefCrypt could not complete the key exchange with $1 $+ : invalid public key.
+    return
+  }
   var %key = $iif($4 == 1,cbc:) $+ %secret
-  if ($dll(%FiSH_dll,FiSH_WriteKey10,raw_bytes $fish10.network $1 %key) != ok) return
+  if ($dll(%FiSH_dll,FiSH_WriteKey10,raw_bytes $fish10.network $1 %key) != ok) {
+    echo -a ReefCrypt could not save the exchanged key for $1 $+ .
+    return
+  }
   if (%pending != $null) hdel reefcrypt.fish.pending %item
+  .timer $+ $fish10.dh.timer($1) off
   if ($2 === DH1080_INIT) .notice $1 DH1080_FINISH %public $iif($4 == 1,CBC)
   echo -a ReefCrypt established an $iif($4 == 1,CBC,ECB) key with $1 $+ .
 }
@@ -249,6 +284,7 @@ on *:OPEN:?:*:{
 
 on ^*:NICK:{
   if (!$fish10.enabled(%NickTrack)) || (!$hget(reefcrypt.fish.runtime,initialized)) return
+  if ($nick == $me) || ($upper($newnick) == $upper($nick)) return
   if (($fish10.network == $null) || (!$query($nick))) return
   .dll %FiSH_dll FiSH_WriteAlias10 $fish10.network $newnick $nick nick
 }
@@ -262,16 +298,29 @@ on *:INPUT:*:{
   if (!$hget(reefcrypt.fish.runtime,initialized)) || ($fish10.network == $null) return
   if (!$dll(%FiSH_dll,INI_GetBool,process_outgoing 1)) || (!$fish10.contact.key($target)) return
   var %prefix = $fish10.plain.prefix
-  if (%prefix != $null) && ($left($parms,$len(%prefix)) === %prefix) return
-  var %mark = $fish10.marker
-  var %shown.nick = $+($chr(60),$me,$chr(62))
-  var %shown.text = $parms
-  if (%mark_style == 1) %shown.text = %shown.text %mark
-  elseif (%mark_style == 3) %shown.nick = $+($chr(60),$chr(2),$me,$chr(2),$chr(62))
-  else %shown.text = %mark %shown.text
-  .msg $target $parms
-  echo -tirm $target %shown.nick %shown.text
+  var %pfx = $fish10.echo.prefix($target)
+  var %line
+  if (%prefix != $null) && ($left($1-,$len(%prefix)) === %prefix) {
+    ; Plain-prefix message: show the text without the prefix, like the original script.
+    var %plain = $mid($1-,$calc($len(%prefix) + 1))
+    %line = $chr(60) $+ %pfx $+ $me $+ $chr(62) %plain
+  }
+  else {
+    var %mark = $fish10.marker
+    if (%mark_style == 1) %line = $chr(60) $+ %pfx $+ $me $+ $chr(62) $1- $+ $chr(32) $+ %mark
+    elseif (%mark_style == 3) %line = $+($chr(2),$chr(3),12,$chr(60),$chr(3),$chr(2)) $+ %pfx $+ $me $+ $+($chr(2),$chr(3),12,$chr(62),$chr(3),$chr(2)) $1-
+    else %line = $chr(60) $+ %pfx $+ $me $+ $chr(62) $+ %mark $1-
+  }
+  .msg $target $1-
+  echo $color(Own text) -tlbfm $target %line
   halt
+}
+
+; Op/voice symbol for the own nick, shown when mIRC's nick prefix option is on.
+alias -l fish10.echo.prefix {
+  if ($1 !ischan) return
+  if (!$gettok($readini($mircini,n,options,n2),30,44)) return
+  if ($me isop $1) || ($me isvoice $1) return $left($nick($1,$me).pnick,1)
 }
 
 alias -l fish10.marker {
@@ -287,7 +336,7 @@ alias -l fish10.marker {
   }
   var %mark = $replace(%mark,$+($chr(36),$chr(43)),$null)
   var %mark = $regsubex(%mark,/^\x20+|\x20+$/g,$null)
-  return $iif(%mark != $null,%mark,$chr(183))
+  return $iif(%mark != $null,%mark,$+($chr(2),$chr(3),12,$chr(183),$chr(3),$chr(2)))
 }
 
 alias -l fish10.debug.line {
@@ -295,23 +344,56 @@ alias -l fish10.debug.line {
   if ($1- != $null) aline @FiSH-Debug ReefCrypt $1-
 }
 
+; Run a DLL debug export (it echoes to the active window) and copy the echoed
+; "Sockets"/"Active networks" lines into @FiSH-Debug so that "fishdebug copy" includes them.
+alias -l fish10.debug.capture {
+  var %win = $active, %before = $line(%win,0)
+  .dll $1 $2 0
+  var %i = $calc(%before + 1), %max = $line(%win,0)
+  while (%i <= %max) {
+    var %text = $strip($line(%win,%i))
+    if (*** Sockets* iswm %text) || (*** Active networks* iswm %text) aline @FiSH-Debug ReefCrypt $remove(%text,***)
+    inc %i
+  }
+}
+
 alias fishdebug {
   if (!$window(@FiSH-Debug)) window -h @FiSH-Debug
   clear @FiSH-Debug
+  var %exe.dir = $nofile($mircexe)
+  var %f10dll = %exe.dir $+ fish_10.dll
+  var %f10inj = %exe.dir $+ fish_inject.dll
   fish10.debug.line mIRC $version on Windows $os
+  fish10.debug.line mIRC dir $mircdir
+  fish10.debug.line mIRC exe $mircexe
+  fish10.debug.line mIRC ini $mircini
+  fish10.debug.line Portable $iif($readini($mircini,n,about,portable),$v1,NotFound)
   fish10.debug.line Startup initialized $iif($hget(reefcrypt.fish.runtime,initialized),yes,no)
-  fish10.debug.line Configuration %blow_ini
-  fish10.debug.line Engine %FiSH_dll
-  fish10.debug.line Injector $+($nofile($mircexe),fish_inject.dll)
+  fish10.debug.line Configuration %blow_ini - exists $isfile(%blow_ini)
+  fish10.debug.line Engine %f10dll - exists $isfile(%f10dll)
+  fish10.debug.line Injector %f10inj - exists $isfile(%f10inj)
+  fish10.debug.line md5 fish_10.dll $iif($md5(%f10dll,2),$v1,NotFound)
+  fish10.debug.line md5 fish_inject.dll $iif($md5(%f10inj,2),$v1,NotFound)
+  fish10.debug.line md5 fish_10.mrc $iif($md5($script,2),$v1,NotFound)
+  fish10.debug.line Variables blow_ini= $+ %blow_ini FiSH_dll= $+ %FiSH_dll
   fish10.debug.line SSL ready $sslready
-  fish10.debug.line SSL mode $readini($mircini,n,ssl,load)
+  fish10.debug.line SSL mode $iif($readini($mircini,n,ssl,load),$v1,default)
   fish10.debug.line SSL version $sslversion
   fish10.debug.line Connection $status $fish10.network SSL $ssl
   if ($hget(reefcrypt.fish.runtime,initialized)) {
     fish10.debug.line $dll(%FiSH_dll,FiSH_GetVersion,$null)
-    fish10.debug.line $dll($qt($nofile($mircexe) $+ fish_inject.dll),FiSH_GetInjectVersion,$null)
-    .dll %FiSH_dll NetworkDebugInfo
-    .dll $qt($nofile($mircexe) $+ fish_inject.dll) InjectDebugInfo
+    fish10.debug.line $dll($qt(%f10inj),FiSH_GetInjectVersion,$null)
+    fish10.debug.capture %FiSH_dll NetworkDebugInfo
+    fish10.debug.capture $qt(%f10inj) InjectDebugInfo
+    ; Self-test: write a temporary key to blow.ini, read it back, then delete it.
+    var %f1 = fishdebug, %f2 = $rand(0,9999)
+    var %written = $dll(%FiSH_dll,FiSH_WriteKey10,NULL %f1 %f2 HelloWorld)
+    fish10.debug.line Test write key to blow.ini $iif(%written == ok,ok,failed)
+    var %readback = $dll(%FiSH_dll,FiSH_GetKey10,%f1 %f2)
+    fish10.debug.line Test read back, expecting HelloWorld $+ $chr(58) $iif(%readback != $null,%readback,NotFound)
+    var %removed = $dll(%FiSH_dll,FiSH_DelKey10,%f1 %f2)
+    fish10.debug.line Test key removed from blow.ini $iif($dll(%FiSH_dll,FiSH_GetKey10,%f1 %f2) == $null,ok,failed)
+    fish10.debug.line Test result $iif(%readback == HelloWorld,passed,FAILED)
   }
   if ($1 == copy) {
     clipboard -n $line(@FiSH-Debug,1)
@@ -336,6 +418,12 @@ alias -l fish10.menu.setkey {
   if (%key != $null) FiSH.setkey_utf8 $1 %key
 }
 
+alias -l fish10.menu.setkey.ansi {
+  if (!$fish10.target.valid($1)) return
+  var %key = $input(Enter a key. Use cbc: at the beginning for CBC.,ep,$active,ReefCrypt)
+  if (%key != $null) FiSH.setkey $1 %key
+}
+
 alias -l fish10.menu.alias {
   if (!$fish10.target.valid($1)) return
   var %source = $input(Use the key from which channel or nick?,e,$active,ReefCrypt)
@@ -356,6 +444,26 @@ alias -l fish10.menu.marker {
   if (%mark != $null) writeini -n $qt(%blow_ini) FiSH mark_encrypted $qt(%mark)
 }
 
+; [On]/[Off] labels for menu items.
+alias -l fish10.flag {
+  return $iif($fish10.enabled($1),[On],[Off])
+}
+
+alias -l fish10.opt.state {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) return
+  return $iif($dll(%FiSH_dll,INI_GetBool,$1 $2) == 1,[On],[Off])
+}
+
+alias -l fish10.contact.state {
+  if (!$fish10.target.valid($1)) || (!$hget(reefcrypt.fish.runtime,initialized)) return
+  if ($fish10.network == $null) return
+  return $iif($dll(%FiSH_dll,INI_GetSectionBool,$fish10.network $1 $2 $3) == 1,[On],[Off])
+}
+
+alias -l fish10.mark.default {
+  return $iif($readini(%blow_ini,n,FiSH,mark_encrypted),1,0)
+}
+
 alias -l fish10.option.toggle {
   if (!$hget(reefcrypt.fish.runtime,initialized)) return
   var %current = $dll(%FiSH_dll,INI_GetBool,$1 $2)
@@ -370,22 +478,23 @@ alias -l fish10.contact.toggle {
 
 menu status,channel,query,nicklist {
   ReefCrypt
-  .$iif($fish10.menu.target($1),Set a key):fish10.menu.setkey $fish10.menu.target($1)
+  .$iif($fish10.menu.target($1),Set key (UTF-8)):fish10.menu.setkey $fish10.menu.target($1)
+  .$iif($fish10.menu.target($1),Set key (ANSI)):fish10.menu.setkey.ansi $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Show the key):FiSH.showkey $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Remove the key):FiSH.removekey $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Use another contact's key):fish10.menu.alias $fish10.menu.target($1)
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),Start key exchange):keyx $fish10.menu.target($1)
-  .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),Toggle CBC offer):fish10.contact.toggle $fish10.menu.target($1) dh1080_cbc 1
-  .$iif($menu == channel,Toggle topic encryption):fish10.contact.toggle $fish10.menu.target($1) encrypt_topic 0
-  .$iif($fish10.menu.target($1),Toggle incoming marker for this contact):fish10.contact.toggle $fish10.menu.target($1) mark_encrypted $iif($readini(%blow_ini,n,FiSH,mark_encrypted),1,0)
+  .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),CBC key exchange $fish10.contact.state($fish10.menu.target($1),dh1080_cbc,1)):fish10.contact.toggle $fish10.menu.target($1) dh1080_cbc 1
+  .$iif($menu == channel,Topic encryption $fish10.contact.state($fish10.menu.target($1),encrypt_topic,0)):fish10.contact.toggle $fish10.menu.target($1) encrypt_topic 0
+  .$iif($fish10.menu.target($1),Incoming marker for this contact $fish10.contact.state($fish10.menu.target($1),mark_encrypted,$fish10.mark.default)):fish10.contact.toggle $fish10.menu.target($1) mark_encrypted $fish10.mark.default
   .Preferences
-  ..Toggle incoming decryption:fish10.option.toggle process_incoming 1
-  ..Toggle outgoing encryption:fish10.option.toggle process_outgoing 1
-  ..Toggle action encryption:fish10.option.toggle encrypt_action 0
-  ..Toggle notice encryption:fish10.option.toggle encrypt_notice 0
-  ..Toggle automatic key exchange:set %autokeyx $iif($fish10.enabled(%autokeyx),Off,On)
-  ..Toggle nick tracking:set %NickTrack $iif($fish10.enabled(%NickTrack),Off,On)
-  ..Toggle automatic public IP:set %autoset_localip $iif($fish10.enabled(%autoset_localip),Off,On)
+  ..Decrypt incoming $fish10.opt.state(process_incoming,1):fish10.option.toggle process_incoming 1
+  ..Encrypt outgoing $fish10.opt.state(process_outgoing,1):fish10.option.toggle process_outgoing 1
+  ..Encrypt ACTION $fish10.opt.state(encrypt_action,0):fish10.option.toggle encrypt_action 0
+  ..Encrypt NOTICE $fish10.opt.state(encrypt_notice,0):fish10.option.toggle encrypt_notice 0
+  ..Auto-KeyXchange $fish10.flag(%autokeyx):set %autokeyx $iif($fish10.enabled(%autokeyx),Off,On)
+  ..NickTracker $fish10.flag(%NickTrack):set %NickTrack $iif($fish10.enabled(%NickTrack),Off,On)
+  ..Set local IP after connecting $fish10.flag(%autoset_localip):set %autoset_localip $iif($fish10.enabled(%autoset_localip),Off,On)
   ..Set plaintext prefix:fish10.menu.prefix
   ..Disable plaintext prefix:fish10.menu.prefix.off
   ..Set encryption marker:fish10.menu.marker
@@ -393,7 +502,7 @@ menu status,channel,query,nicklist {
   ...After message:writeini -n $qt(%blow_ini) FiSH mark_position 1
   ...Before message:writeini -n $qt(%blow_ini) FiSH mark_position 2
   ...Off:writeini -n $qt(%blow_ini) FiSH mark_position 0
-  ..Outgoing marker
+  ..Outgoing marker $fish10.flag(%mark_outgoing)
   ...After message:set %mark_outgoing On | set %mark_style 1
   ...Before message:set %mark_outgoing On | set %mark_style 2
   ...Bold nickname:set %mark_outgoing On | set %mark_style 3
@@ -402,4 +511,6 @@ menu status,channel,query,nicklist {
   .Open blow.ini:run $qt(%blow_ini)
   .Show diagnostics:fishdebug
   .Copy diagnostics:fishdebug copy
+  .-
+  .About ReefCrypt - based on FiSH 10 by flakes and FiSH 1.30 by RXD:run https://github.com/flakes/mirc_fish_10
 }
