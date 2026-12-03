@@ -75,6 +75,7 @@
       </PrecompiledHeader>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;MIRC_FISH_INJECT_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>.;$(SolutionDir)\include;$(SolutionDir)\src;$(ProjectDir)\src;$(SolutionDir)\minhook\include</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp20</LanguageStandard>
