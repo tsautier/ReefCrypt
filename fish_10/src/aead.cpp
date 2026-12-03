@@ -1,12 +1,14 @@
 #include "aead.h"
 
 #include <algorithm>
+#include <atomic>
 #include <compare>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <span>
 
 #include <openssl/core_names.h>
@@ -66,14 +68,6 @@ struct SendState
 	bool exhausted = false;
 };
 
-struct Senders
-{
-	std::mutex mutex;
-	// Sending state is per conversation key so that unrelated conversations
-	// and networks never observe the same session ID.
-	std::map<Digest, SendState> states;
-};
-
 struct Epoch
 {
 	Session session{};
@@ -87,11 +81,33 @@ struct ReplayWindow
 	std::uint64_t seen;
 };
 
-Senders& SenderStates()
+struct State
 {
-	static Senders senders;
-	return senders;
+	std::mutex mutex;
+	// Sending state is per conversation key so that unrelated conversations
+	// and networks never observe the same session ID.
+	std::map<Digest, SendState> senders;
+	// Every session this process has used to send, under any key.
+	std::set<Session> ownSessions;
+	std::map<Epoch, ReplayWindow> epochs;
+};
+
+#ifdef FISH_AEAD_TEST
+// Test executables simulate separate processes with independent states.
+std::array<State, 2> testStates;
+std::atomic<std::size_t> testPeer = 0;
+
+State& CurrentState()
+{
+	return testStates[testPeer.load()];
 }
+#else
+State& CurrentState()
+{
+	static State state;
+	return state;
+}
+#endif
 
 bool KeyDigest(const Key& key, Digest& digest)
 {
@@ -106,29 +122,30 @@ bool ReserveHeader(const Key& key, std::span<unsigned char, HeaderSize> header)
 	Digest digest;
 	if (!KeyDigest(key, digest))
 		return false;
-	auto& senders = SenderStates();
-	const std::lock_guard lock(senders.mutex);
-	auto found = senders.states.find(digest);
-	if (found == senders.states.end())
+	auto& state = CurrentState();
+	const std::lock_guard lock(state.mutex);
+	auto found = state.senders.find(digest);
+	if (found == state.senders.end())
 	{
 		// Create a random session lazily, the first time this key is used to send.
 		SendState fresh;
 		if (RAND_bytes(fresh.session.data(), static_cast<int>(fresh.session.size())) != 1)
 			return false;
-		found = senders.states.emplace(digest, fresh).first;
+		found = state.senders.emplace(digest, fresh).first;
+		state.ownSessions.insert(fresh.session);
 	}
-	auto& state = found->second;
-	if (state.exhausted)
+	auto& sender = found->second;
+	if (sender.exhausted)
 		return false;
 
-	std::copy(state.session.begin(), state.session.end(), header.begin());
+	std::copy(sender.session.begin(), sender.session.end(), header.begin());
 	for (std::size_t i = 0; i < CounterSize; ++i)
-		header[HeaderSize - 1 - i] = static_cast<unsigned char>(state.nextCounter >> (8 * i));
+		header[HeaderSize - 1 - i] = static_cast<unsigned char>(sender.nextCounter >> (8 * i));
 	// Reserve before encryption and burn the value on any subsequent failure.
-	if (state.nextCounter == UINT64_MAX)
-		state.exhausted = true;
+	if (sender.nextCounter == UINT64_MAX)
+		sender.exhausted = true;
 	else
-		++state.nextCounter;
+		++sender.nextCounter;
 	return true;
 }
 
@@ -147,9 +164,13 @@ bool AcceptCounter(const Key& trafficKey, Header header)
 		counter = (counter << 8) | byte;
 
 	// Only authenticated, valid messages reach this lock or consume an epoch slot.
-	static std::mutex mutex;
-	static std::map<Epoch, ReplayWindow> epochs;
-	const std::lock_guard lock(mutex);
+	auto& state = CurrentState();
+	const std::lock_guard lock(state.mutex);
+	// A relay can reflect our own frames back to us. Nobody else uses our
+	// sessions, so a frame carrying one of them never comes from a peer.
+	if (state.ownSessions.contains(epoch.session))
+		return false;
+	auto& epochs = state.epochs;
 	const auto found = epochs.find(epoch);
 	if (found == epochs.end())
 	{
@@ -364,9 +385,16 @@ void SetSender(const Key& key, const Session& session, std::uint64_t counter)
 	Digest digest;
 	if (!KeyDigest(key, digest))
 		std::abort();
-	auto& senders = SenderStates();
-	const std::lock_guard lock(senders.mutex);
-	senders.states[digest] = SendState{session, counter, false};
+	auto& state = CurrentState();
+	const std::lock_guard lock(state.mutex);
+	state.senders[digest] = SendState{session, counter, false};
+	state.ownSessions.insert(session);
+}
+
+// Select which simulated process subsequent operations use.
+void UsePeer(std::size_t peer)
+{
+	testPeer = peer;
 }
 }
 #endif

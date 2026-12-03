@@ -19,6 +19,7 @@
 namespace fish_aead::test
 {
 void SetSender(const Key& key, const std::array<unsigned char, 16>& session, std::uint64_t counter);
+void UsePeer(std::size_t peer);
 }
 
 namespace
@@ -32,6 +33,25 @@ void Require(bool condition, const char* description)
 		std::cerr << description << '\n';
 		std::exit(1);
 	}
+}
+
+// Peer 0 sends and peer 1 receives, as two separate mIRC processes would.
+constexpr std::size_t SenderPeer = 0;
+constexpr std::size_t ReceiverPeer = 1;
+
+bool SealFromPeer(const Key& key, std::string_view plaintext, std::string& frame)
+{
+	test::UsePeer(SenderPeer);
+	const bool sealed = Seal(key, plaintext, frame);
+	test::UsePeer(ReceiverPeer);
+	return sealed;
+}
+
+void SetPeerSender(const Key& key, const std::array<unsigned char, 16>& session, std::uint64_t counter)
+{
+	test::UsePeer(SenderPeer);
+	test::SetSender(key, session, counter);
+	test::UsePeer(ReceiverPeer);
 }
 
 template <std::size_t N>
@@ -116,16 +136,35 @@ void CheckGolden(const Key& key)
 void CheckLimits(const Key& key)
 {
 	std::string frame = "unchanged";
-	Require(!Seal(key, "", frame) && frame == "unchanged", "Empty plaintext was accepted");
-	Require(!Seal(key, "line\rbreak", frame), "Carriage return was accepted");
-	Require(!Seal(key, "line\nbreak", frame), "Line feed was accepted");
-	Require(!Seal(key, std::string_view("a\0b", 3), frame), "NUL was accepted");
-	Require(!Seal(key, std::string(MaxPlaintextLength + 1, 'x'), frame), "Oversized plaintext was accepted");
+	Require(!SealFromPeer(key, "", frame) && frame == "unchanged", "Empty plaintext was accepted");
+	Require(!SealFromPeer(key, "line\rbreak", frame), "Carriage return was accepted");
+	Require(!SealFromPeer(key, "line\nbreak", frame), "Line feed was accepted");
+	Require(!SealFromPeer(key, std::string_view("a\0b", 3), frame), "NUL was accepted");
+	Require(!SealFromPeer(key, std::string(MaxPlaintextLength + 1, 'x'), frame), "Oversized plaintext was accepted");
 	std::string plaintext(MaxPlaintextLength, 'x');
-	Require(Seal(key, plaintext, frame) && frame.size() == MaxFrameLength, "Maximum-length frame was rejected");
+	Require(SealFromPeer(key, plaintext, frame) && frame.size() == MaxFrameLength, "Maximum-length frame was rejected");
 	std::string opened;
 	Require(!Open(key, frame + 'A', opened), "Oversized frame was accepted");
 	Require(Open(key, frame, opened) && opened == plaintext, "Maximum-length round trip failed");
+}
+
+void CheckReflection(const Key& key)
+{
+	std::string frame;
+	test::UsePeer(SenderPeer);
+	Require(Seal(key, "reflected", frame), "Could not seal reflection fixture");
+	std::string opened = "unchanged";
+	Require(!Open(key, frame, opened) && opened == "unchanged", "A frame with our own sending session was accepted");
+	test::UsePeer(ReceiverPeer);
+	Require(Open(key, frame, opened) && opened == "reflected", "The peer rejected a valid frame");
+
+	// The peer's reply is accepted by the original sender, but never by the peer itself.
+	std::string reply;
+	Require(Seal(key, "reply", reply), "Could not seal reflected reply");
+	Require(!Open(key, reply, opened), "The peer accepted its own reflected reply");
+	test::UsePeer(SenderPeer);
+	Require(Open(key, reply, opened) && opened == "reply", "The sender rejected the peer's reply");
+	test::UsePeer(ReceiverPeer);
 }
 
 void CheckPerKeySessions(const Key& key)
@@ -135,7 +174,7 @@ void CheckPerKeySessions(const Key& key)
 	std::string first;
 	std::string second;
 	std::string again;
-	Require(Seal(key, "per key", first) && Seal(other, "per key", second) && Seal(key, "per key", again),
+	Require(SealFromPeer(key, "per key", first) && SealFromPeer(other, "per key", second) && SealFromPeer(key, "per key", again),
 		"Could not seal per-key session fixtures");
 	const auto session = [](std::string_view frame) { return frame.substr(Marker.size(), 21); };
 	Require(session(first) != session(second), "Different conversation keys shared a sending session");
@@ -146,7 +185,7 @@ void CheckReplayWindow(const Key& key)
 {
 	std::array<std::string, 66> frames;
 	for (auto& frame : frames)
-		Require(Seal(key, "counter window", frame), "Could not produce frame for counter window");
+		Require(SealFromPeer(key, "counter window", frame), "Could not produce frame for counter window");
 	std::string opened;
 	Require(Open(key, frames.back(), opened), "Highest counter rejected");
 	Require(!Open(key, frames[1], opened), "Counter 64 behind the highest was accepted");
@@ -164,6 +203,7 @@ void CheckConcurrent(const Key& key)
 	constexpr int FramesPerThread = 16;
 	std::array<std::string, ThreadCount * FramesPerThread> frames;
 	std::vector<std::jthread> threads;
+	test::UsePeer(SenderPeer);
 	for (int id = 0; id < ThreadCount; ++id)
 	{
 		threads.emplace_back([&, id] {
@@ -172,6 +212,7 @@ void CheckConcurrent(const Key& key)
 		});
 	}
 	threads.clear(); // Joining all workers makes every frame visible to this thread.
+	test::UsePeer(ReceiverPeer);
 	std::set<std::string_view> headers;
 	for (const auto& frame : frames)
 	{
@@ -181,7 +222,7 @@ void CheckConcurrent(const Key& key)
 	Require(headers.size() == frames.size(), "Concurrent seals reused a session and counter");
 
 	std::string frame;
-	Require(Seal(key, "concurrent replay", frame), "Could not produce replay fixture");
+	Require(SealFromPeer(key, "concurrent replay", frame), "Could not produce replay fixture");
 	std::atomic<int> accepted = 0;
 	for (int id = 0; id < ThreadCount; ++id)
 	{
@@ -210,17 +251,17 @@ void CheckStateBoundaries(const Key& key)
 {
 	std::array<unsigned char, 16> session{};
 	session.fill(0xff);
-	test::SetSender(key, session, UINT64_MAX - 1);
+	SetPeerSender(key, session, UINT64_MAX - 1);
 	std::string frame;
-	Require(Seal(key, "penultimate", frame), "The penultimate counter was rejected");
+	Require(SealFromPeer(key, "penultimate", frame), "The penultimate counter was rejected");
 	auto header = DecodeHeader(frame);
 	Require(std::all_of(header.begin(), header.end() - 1, [](auto byte) { return byte == 0xff; }) && header.back() == 0xfe,
 		"The penultimate counter was encoded incorrectly");
-	Require(Seal(key, "last", frame), "The final counter was rejected");
+	Require(SealFromPeer(key, "last", frame), "The final counter was rejected");
 	header = DecodeHeader(frame);
 	Require(std::all_of(header.begin(), header.end(), [](auto byte) { return byte == 0xff; }), "The final counter was encoded incorrectly");
 	const std::string last = frame;
-	Require(!Seal(key, "must not wrap", frame) && frame == last, "Exhausted send counter reused a nonce or changed output");
+	Require(!SealFromPeer(key, "must not wrap", frame) && frame == last, "Exhausted send counter reused a nonce or changed output");
 
 	Key wrongKey = key;
 	wrongKey[0] ^= 0x80;
@@ -231,8 +272,8 @@ void CheckStateBoundaries(const Key& key)
 	{
 		session[0] = static_cast<unsigned char>(i >> 8);
 		session[1] = static_cast<unsigned char>(i);
-		test::SetSender(key, session, 0);
-		Require(Seal(key, "new epoch", frame), "Could not seal a capacity fixture");
+		SetPeerSender(key, session, 0);
+		Require(SealFromPeer(key, "new epoch", frame), "Could not seal a capacity fixture");
 		Require(!Open(wrongKey, frame, plaintext), "Wrong key accepted while filling replay state");
 		Require(Open(key, frame, plaintext), "Replay capacity was consumed by unauthenticated input or filled prematurely");
 		if (i == 0)
@@ -240,12 +281,12 @@ void CheckStateBoundaries(const Key& key)
 	}
 	session[0] = 0x10;
 	session[1] = 0;
-	test::SetSender(key, session, 0);
-	Require(Seal(key, "epoch beyond capacity", frame) && !Open(key, frame, plaintext), "Replay state accepted a 4097th epoch");
+	SetPeerSender(key, session, 0);
+	Require(SealFromPeer(key, "epoch beyond capacity", frame) && !Open(key, frame, plaintext), "Replay state accepted a 4097th epoch");
 	session[0] = 0;
-	test::SetSender(key, session, 1);
+	SetPeerSender(key, session, 1);
 	Require(!Open(key, first, plaintext), "An epoch at capacity was evicted or lost replay history");
-	Require(Seal(key, "existing epoch", frame) && Open(key, frame, plaintext), "A full replay state blocked an existing epoch");
+	Require(SealFromPeer(key, "existing epoch", frame) && Open(key, frame, plaintext), "A full replay state blocked an existing epoch");
 	std::cout << "FiSH AEAD counter exhaustion and authenticated epoch capacity tests passed\n";
 }
 
@@ -256,11 +297,11 @@ void CheckUnavailableProvider(const Key& key)
 		provider(OSSL_PROVIDER_load(nullptr, "null"), OSSL_PROVIDER_unload);
 	Require(provider != nullptr, "Could not initialize the null provider in the isolated test process");
 	std::string frame = "unchanged";
-	Require(!Seal(key, "fail closed", frame) && frame == "unchanged", "Seal returned output when the RNG was unavailable");
+	Require(!SealFromPeer(key, "fail closed", frame) && frame == "unchanged", "Seal returned output when the RNG was unavailable");
 	Require(ERR_peek_error() == 0, "RNG failure polluted an empty OpenSSL error queue");
 	ERR_raise(ERR_LIB_USER, 19);
 	const auto priorError = ERR_peek_error();
-	Require(!Seal(key, "fail closed", frame) && ERR_get_error() == priorError && ERR_peek_error() == 0,
+	Require(!SealFromPeer(key, "fail closed", frame) && ERR_get_error() == priorError && ERR_peek_error() == 0,
 		"RNG failure disturbed a preexisting OpenSSL error");
 	std::cout << "FiSH AEAD unavailable-provider test passed\n";
 }
@@ -274,6 +315,7 @@ int main(int argc, char** argv)
 	const Key original = key;
 	Require(!ParseKey("ABC123", key) && key == original, "Reject a short key without changing output");
 	Require(!ParseKey(std::string(64, 'z'), key) && key == original, "Reject nonhexadecimal key without changing output");
+	test::UsePeer(ReceiverPeer);
 	if (argc == 2 && std::string_view(argv[1]) == "--state-boundaries")
 	{
 		CheckStateBoundaries(key);
@@ -287,13 +329,14 @@ int main(int argc, char** argv)
 	if (argc == 2 && std::string_view(argv[1]) == "--first-frame")
 	{
 		std::string frame;
-		Require(Seal(key, "restart check", frame), "Could not seal restart fixture");
+		Require(SealFromPeer(key, "restart check", frame), "Could not seal restart fixture");
 		std::cout << frame << '\n';
 		return 0;
 	}
 	CheckRfc8439();
 	CheckGolden(key);
 	CheckLimits(key);
+	CheckReflection(key);
 	CheckPerKeySessions(key);
 	CheckReplayWindow(key);
 	CheckConcurrent(key);

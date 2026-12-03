@@ -33,6 +33,8 @@ Sending state is kept separately for each conversation key. The first message a 
 
 For `q` independently generated sessions under the same conversation key, the probability of a repeated session ID is at most `q(q-1)/2^129`. Rotate before `2^32` such sessions under one key, which bounds that probability below `2^-65`. This bound assumes a functioning CSPRNG and fresh session generation.
 
+A receiver rejects any frame whose session ID equals one of its own sending sessions, under any key. Session IDs are random and private to their sender, so such a frame can only be one of the receiver's own messages reflected back by a server, bouncer, or other relay. The AAD does not name a sender or direction. Rejecting own sessions is what prevents a relay from presenting a user's own message as a reply from another participant.
+
 After authentication, the receiver tracks each traffic-key/session pair in a 64-counter sliding window. It accepts unseen counters within the window and rejects duplicates and older counters. At most 4096 authenticated sessions are retained per process. New sessions are refused at capacity. Unauthenticated packets do not allocate or advance replay state. Receiver replay protection is in memory and resets on process restart.
 
 ## Reference vector
