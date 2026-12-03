@@ -32,13 +32,15 @@ EVP_CIPHER* GetBlowfishEcbCipher()
 
 bool InitCipher(EVP_CIPHER_CTX* a_ctx, const std::string& a_key, int a_encrypt)
 {
-	if (!a_ctx || a_key.empty() || a_key.size() > MaxKeySize)
+	if (!a_ctx || a_key.empty())
 		return false;
+	// Like BF_set_key in the original code: bytes beyond 72 are ignored.
+	const size_t l_keySize = std::min(a_key.size(), MaxKeySize);
 
 	EVP_CIPHER* l_cipher = GetBlowfishEcbCipher();
 	return l_cipher
 		&& EVP_CipherInit_ex2(a_ctx, l_cipher, nullptr, nullptr, a_encrypt, nullptr)
-		&& EVP_CIPHER_CTX_set_key_length(a_ctx, static_cast<int>(a_key.size()))
+		&& EVP_CIPHER_CTX_set_key_length(a_ctx, static_cast<int>(l_keySize))
 		&& EVP_CIPHER_CTX_set_padding(a_ctx, 0)
 		&& EVP_CipherInit_ex2(a_ctx, nullptr,
 			reinterpret_cast<const unsigned char*>(a_key.data()), nullptr, a_encrypt, nullptr);

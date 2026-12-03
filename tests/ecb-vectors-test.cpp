@@ -67,11 +67,12 @@ int main(int argc, char** argv)
 		}
 	}
 
-	// Rejected inputs: oversized key must not be accepted, invalid alphabet must fail.
-	std::string l_tmp;
-	if(blowfish_encrypt("abc", l_tmp, std::string(73, 'k')) || blowfish_encrypt("abc", l_tmp, ""))
+	// Keys beyond 72 bytes are truncated like BF_set_key; an empty key is rejected; invalid alphabet must fail.
+	std::string l_tmp, l_long, l_cut;
+	if(!blowfish_encrypt("abcdefgh", l_long, std::string(72, 'k') + "extra") || !blowfish_encrypt("abcdefgh", l_cut, std::string(72, 'k'))
+		|| l_long != l_cut || blowfish_encrypt("abc", l_tmp, ""))
 	{
-		std::fputs("Invalid key sizes were accepted.\n", stderr);
+		std::fputs("Key length handling differs from BF_set_key.\n", stderr);
 		++l_failures;
 	}
 	if(blowfish_decrypt("!!!!!!!!!!!!", l_tmp, "key") != -1)
