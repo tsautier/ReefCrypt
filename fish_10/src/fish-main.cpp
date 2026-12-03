@@ -575,8 +575,18 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	}
 
 	// get blowfish key...
-	bool l_cbc;
-	std::string l_blowKey = l_ini->GetBlowKey(l_networkName, l_target, l_cbc);
+	bool l_cbc, l_aliasBroken;
+	std::string l_blowKey = l_ini->GetBlowKey(l_networkName, l_target, l_cbc, l_aliasBroken);
+
+	if(l_aliasBroken)
+	{
+		// The contact is configured to share another contact's key, but that key is gone.
+		// Fail closed: drop the line instead of sending it in plaintext.
+		::OutputDebugStringA("FiSH: blocked outgoing message, Alias= entry resolves to no key\n");
+		char* l_blocked = new char[1];
+		*l_blocked = 0;
+		return l_blocked;
+	}
 
 	if(l_blowKey.empty())
 		return nullptr;

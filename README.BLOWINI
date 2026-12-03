@@ -93,10 +93,10 @@ This file explains all settings and their implications in blow.ini.
 	* Name: Alias
 		Value: a contact name on the same network (for example, #copyfrom)
 		Default: (no default)
-		Uses the source contact's key and CBC mode. A source must have a direct key. An alias pointing to
-		another alias, to itself, or to a contact without a key has no effective key.
-		NickTracker and /FiSH.usechankey create aliases. If the selected source is already an alias,
-		they use its direct source. Setting a key explicitly replaces the alias for that contact.
+		Legacy setting, no longer written: NickTracker and /FiSH.usechankey now copy the source
+		contact's key and CBC mode into the target section. Existing entries are still read and
+		followed (up to 8 hops). If an alias does not lead to a key, FiSH blocks outgoing messages
+		to that contact instead of sending them unencrypted. Setting a key explicitly replaces the alias.
 
 	* Name: cbc
 		Value: 0 or 1

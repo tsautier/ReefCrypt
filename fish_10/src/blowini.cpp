@@ -4,6 +4,7 @@
 #define INI_SECTION L"FiSH"
 
 static constexpr wchar_t ALIAS_ITEM[] = L"Alias";
+static constexpr int MAX_ALIAS_HOPS = 8;
 
 static bool IsAliasContact(const std::string& a_contact)
 {
@@ -185,27 +186,45 @@ std::string CBlowIni::FindBlowKey(const std::string& a_network, const std::strin
 
 
 std::string CBlowIni::ResolveBlowKey(const std::string& a_network, const std::string& a_contact,
-	bool& ar_cbc, std::string& ar_alias) const
+	bool& ar_cbc, bool& ar_aliasBroken) const
 {
-	std::string l_key = FindBlowKey(a_network, a_contact, ar_cbc, ar_alias);
-	if(ar_alias.empty())
-		return l_key;
-	if(!IsAliasContact(ar_alias))
-		return {};
+	// Alias= entries are no longer written, but older blow.ini files may still contain them.
+	// Follow them a bounded number of hops; a chain that ends without a key is reported as
+	// broken so callers can refuse to send plaintext instead of treating it as "no key".
+	std::string l_contact = a_contact, l_alias;
+	ar_aliasBroken = false;
 
-	// An alias selects the source's key and mode. A second alias ends the lookup.
-	std::string l_sourceAlias;
-	l_key = FindBlowKey(a_network, ar_alias, ar_cbc, l_sourceAlias);
-	if(l_key.empty())
-		ar_cbc = false;
-	return l_key;
+	for(int l_hop = 0; l_hop <= MAX_ALIAS_HOPS; l_hop++)
+	{
+		std::string l_key = FindBlowKey(a_network, l_contact, ar_cbc, l_alias);
+		if(l_alias.empty())
+		{
+			if(l_hop > 0 && l_key.empty())
+				break;
+			return l_key;
+		}
+		if(!IsAliasContact(l_alias))
+			break;
+		l_contact = l_alias;
+	}
+
+	ar_cbc = false;
+	ar_aliasBroken = true;
+	return {};
 }
 
 
 std::string CBlowIni::GetBlowKey(const std::string& a_network, const std::string& a_contact, bool& ar_cbc) const
 {
-	std::string l_alias;
-	return ResolveBlowKey(a_network, a_contact, ar_cbc, l_alias);
+	bool l_aliasBroken;
+	return ResolveBlowKey(a_network, a_contact, ar_cbc, l_aliasBroken);
+}
+
+
+std::string CBlowIni::GetBlowKey(const std::string& a_network, const std::string& a_contact, bool& ar_cbc,
+	bool& ar_aliasBroken) const
+{
+	return ResolveBlowKey(a_network, a_contact, ar_cbc, ar_aliasBroken);
 }
 
 
@@ -215,16 +234,14 @@ CBlowIni::AliasWriteResult CBlowIni::WriteBlowAlias(const std::string& a_network
 	if(!IsAliasContact(a_target) || !IsAliasContact(a_source))
 		return AliasWriteResult::Error;
 
-	bool l_cbc;
-	std::string l_alias;
-	if(ResolveBlowKey(a_network, a_source, l_cbc, l_alias).empty())
+	bool l_cbc, l_aliasBroken;
+	const std::string l_key = ResolveBlowKey(a_network, a_source, l_cbc, l_aliasBroken);
+	if(l_key.empty())
 		return AliasWriteResult::NoKey;
 
-	// Flatten an existing alias so successive nickname changes stay one hop away.
-	const std::string& l_source = l_alias.empty() ? a_source : l_alias;
 	const UINT l_codePage = m_noLegacy ? CP_UTF8 : CP_ACP;
 	const std::wstring l_targetSection = UnicodeFromCp(l_codePage, FixContactName(a_target));
-	const std::wstring l_sourceSection = UnicodeFromCp(l_codePage, FixContactName(l_source));
+	const std::wstring l_sourceSection = UnicodeFromCp(l_codePage, FixContactName(a_source));
 	if(::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE,
 		l_targetSection.c_str(), -1, l_sourceSection.c_str(), -1) == CSTR_EQUAL)
 		return AliasWriteResult::Ok; // The target already owns the selected key.
@@ -237,14 +254,15 @@ CBlowIni::AliasWriteResult CBlowIni::WriteBlowAlias(const std::string& a_network
 			l_dhMode = GetSectionValue(a_source, L"dh1080_cbc");
 	}
 
-	const std::wstring l_value = UnicodeFromCp(l_codePage, l_source);
+	// Copy the key (and its mode) so the target does not depend on the source section,
+	// which may later be deleted, re-keyed or reused by somebody else.
+	// The key was accepted when it was first stored, so do not re-apply the length limit.
+	const std::string l_value = (l_cbc ? "cbc:" : "") + l_key;
 	const auto l_write = [&](const std::string& a_section) {
-		if(!SetSectionValue(a_section, ALIAS_ITEM, l_value.c_str()))
+		if(!WriteBlowKey(a_section, l_value, false))
 			return false;
-		SetSectionValue(a_section, L"key", nullptr);
-		SetSectionValue(a_section, L"cbc", nullptr);
-		if(!l_dhMode.empty())
-			SetSectionValue(a_section, L"dh1080_cbc", l_dhMode.c_str());
+		if(a_trackNick)
+			SetSectionValue(a_section, L"dh1080_cbc", l_dhMode.empty() ? nullptr : l_dhMode.c_str());
 		return true;
 	};
 	bool l_success = l_write(a_network + ":" + a_target);
@@ -295,14 +313,14 @@ bool CBlowIni::DeleteBlowKey(const std::string& a_network, const std::string& a_
 }
 
 
-bool CBlowIni::WriteBlowKey(const std::string& a_name, const std::string& a_value) const
+bool CBlowIni::WriteBlowKey(const std::string& a_name, const std::string& a_value, bool a_enforceMaxLength) const
 {
 	const std::string l_iniSection = FixContactName(a_name);
 	std::wstring l_iniSectionW;
 	std::string l_keyActual(a_value), l_keyValue;
 	bool l_cbc = HasCBCPrefix(l_keyActual, true);
 
-	if(l_keyActual.empty() || l_keyActual.size() > MaxKeyLength(l_cbc)
+	if(l_keyActual.empty() || (a_enforceMaxLength && l_keyActual.size() > MaxKeyLength(l_cbc))
 		|| l_keyActual.find_first_of("\r\n") != std::string::npos)
 	{
 		return false;
