@@ -1,6 +1,9 @@
 #include "fish-internal.h"
 #include "fish-inject-engine.h"
 #include "mircdll.h"
+#include "mircsendmessageapi.h"
+#include <cctype>
+#include <cstring>
 #include <thread>
 
 static CRITICAL_SECTION s_iniLock;
@@ -24,6 +27,7 @@ static std::shared_ptr<CBlowIni> GetBlowIni()
 std::map<HANDLE, std::string> s_socketMap;
 static CRITICAL_SECTION s_socketMapLock;
 static DWORD s_maxMircReturnBytes = MIRC_PARAM_DATA_LENGTH_LOW;
+static HWND s_mircWindow = nullptr;
 
 
 /* called from fish_inject.dll */
@@ -427,9 +431,26 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 }
 
 
-static char* SuppressFailedEncryption()
+static void EchoToMirc(const std::string& a_text)
 {
-	::OutputDebugStringA("FiSH: outgoing IRC line suppressed after an encryption or key read failure.\n");
+	if(!s_mircWindow)
+		return;
+
+	CMIRCSendMessageAPI l_api(s_mircWindow);
+	if(!l_api.Connect() || !l_api.SendCommand("/echo -ac highlight " + a_text))
+		::OutputDebugStringA("FiSH: could not echo an error message to mIRC.\n");
+}
+
+static char* SuppressFailedEncryption(const std::string& a_target, const char* a_reason)
+{
+	// The target is attacker-influenced text going into an mIRC command: keep a safe subset only.
+	std::string l_safeTarget;
+	for(const char c : a_target)
+		l_safeTarget += (std::isalnum(static_cast<unsigned char>(c)) || std::strchr("#&+!_-.~", c)) && c ? c : '?';
+
+	const std::string l_msg = "*** ReefCrypt: message to " + l_safeTarget + " NOT sent: " + a_reason;
+	::OutputDebugStringA(("FiSH: " + l_msg + "\n").c_str());
+	EchoToMirc(l_msg);
 	// An empty replacement tells the injector to drop the line.
 	return new char[1]{};
 }
@@ -588,7 +609,7 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	std::string l_blowKey = l_ini->GetBlowKey(l_networkName, l_target, l_cbc, &l_keyUnreadable);
 
 	if(l_blowKey.empty())
-		return l_keyUnreadable ? SuppressFailedEncryption() : nullptr;
+		return l_keyUnreadable ? SuppressFailedEncryption(l_target, "stored key could not be read") : nullptr;
 	const size_t l_maxLength = l_ini->MaxKeyLength(l_cbc);
 	if(l_blowKey.size() > l_maxLength)
 		l_blowKey.resize(l_maxLength);
@@ -606,7 +627,7 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	{
 		blowfish_encrypt_auto(l_cbc, l_message, l_newMsg, l_blowKey);
 		if(l_newMsg.empty())
-			return SuppressFailedEncryption();
+			return SuppressFailedEncryption(l_target, "encryption failed");
 
 		l_newMsg =
 			l_tag +
@@ -1159,6 +1180,7 @@ static PFishEngineRegistration reg;
 MIRC_EXPORT_SIG(void) LoadDll(LOADINFO* info)
 {
 	info->mKeep = TRUE;
+	s_mircWindow = info->mHwnd;
 	info->mUnicode = FALSE; // no point in converting back&forth with sockets
 	s_maxMircReturnBytes = info->mBytes;
 

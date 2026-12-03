@@ -43,7 +43,9 @@ public:
 	enum class AliasWriteResult { Ok, NoKey, Error };
 	AliasWriteResult WriteBlowAlias(const std::string& a_network, const std::string& a_target,
 		const std::string& a_source, bool a_trackNick) const;
-	// An unreadable stored key must not be treated as an unkeyed contact.
+	// A "+OK " key that fails to decrypt (e.g. malformed value) sets ar_keyUnreadable so it is not
+	// treated as an unkeyed contact. A wrong ini password is NOT detected: Blowfish ECB has no
+	// integrity check, so such a key decrypts to garbage and is returned as if valid.
 	std::string GetBlowKey(const std::string& a_network, const std::string& a_contact,
 		bool& ar_cbc, bool* ar_keyUnreadable = nullptr) const;
 	bool DeleteBlowKey(const std::string& a_network, const std::string& a_contact) const;

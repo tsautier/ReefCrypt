@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <string_view>
 #include <openssl/evp.h>
 
@@ -14,17 +15,29 @@ constexpr size_t EncodedBlockSize = EncodedWordSize * 2;
 constexpr size_t MaxKeySize = 72;
 constexpr std::string_view Alphabet = "./0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-using Cipher = std::unique_ptr<EVP_CIPHER, decltype(&EVP_CIPHER_free)>;
 using CipherContext = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
+
+// Fetched once and kept for the lifetime of the DLL, like the CBC cipher.
+EVP_CIPHER* GetBlowfishEcbCipher()
+{
+	static std::mutex s_initLock;
+	static EVP_CIPHER* s_ecb = nullptr;
+
+	std::lock_guard<std::mutex> l_lock(s_initLock);
+	if(!s_ecb)
+		s_ecb = EVP_CIPHER_fetch(nullptr, "BF-ECB", "provider=legacy");
+
+	return s_ecb;
+}
 
 bool InitCipher(EVP_CIPHER_CTX* a_ctx, const std::string& a_key, int a_encrypt)
 {
 	if (!a_ctx || a_key.empty() || a_key.size() > MaxKeySize)
 		return false;
 
-	const Cipher l_cipher(EVP_CIPHER_fetch(nullptr, "BF-ECB", "provider=legacy"), EVP_CIPHER_free);
+	EVP_CIPHER* l_cipher = GetBlowfishEcbCipher();
 	return l_cipher
-		&& EVP_CipherInit_ex2(a_ctx, l_cipher.get(), nullptr, nullptr, a_encrypt, nullptr)
+		&& EVP_CipherInit_ex2(a_ctx, l_cipher, nullptr, nullptr, a_encrypt, nullptr)
 		&& EVP_CIPHER_CTX_set_key_length(a_ctx, static_cast<int>(a_key.size()))
 		&& EVP_CIPHER_CTX_set_padding(a_ctx, 0)
 		&& EVP_CipherInit_ex2(a_ctx, nullptr,

@@ -211,6 +211,10 @@ When using psyBNC's multi-network feature (network prefixes), it's VITAL that yo
 your networks as "main network". Otherwise, psyBNC won't send a NETWORK name when connecting
 and all DH1080 key exchanges as well as some other things will fail silently.
 
+Outgoing messages fail closed: if a key is configured for a network/contact but cannot be read
+(for example a malformed "+OK " value), the line is not sent at all (it is never sent in plain text,
+and no global key is used instead). mIRC shows "*** ReefCrypt: message to <target> NOT sent: ...".
+
 ## THE FUTURE
 
 * Clean up/fix/improve .mrc file
