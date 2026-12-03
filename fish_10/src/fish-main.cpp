@@ -1030,6 +1030,47 @@ MIRC_DLL_EXPORT(FiSH_DelAeadKey10)
 }
 
 
+// in: "<target>", out: "1" when any network has an AEAD key for this target, otherwise "0".
+// Sends to such a target never fall back to legacy modes, so scripts can check this before CTCP.
+MIRC_DLL_EXPORT(FiSH_HasAeadKey10)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	const bool l_protected = l_args.size() == 1 && GetBlowIni()->HasAeadKeyForTarget(std::string(AeadTarget(l_args[0])));
+	strcpy_s(data, s_maxMircReturnBytes, l_protected ? "1" : "0");
+	return MIRC_RET_DATA_RETURN;
+}
+
+
+// in: "<network> <target> <source>", copies the AEAD key of source to target (nick tracking).
+// out: "ok", "no_key" when source has none, or "error". An existing target key is never replaced.
+MIRC_DLL_EXPORT(FiSH_CopyAeadKey10)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	const char* l_status = "error";
+	if(s_engineRegistered.load() && l_args.size() == 3)
+	{
+		const auto l_ini = GetBlowIni();
+		const std::string l_network = AeadNetworkName(l_args[0]);
+		std::string l_target = l_ini->GetAeadKey(l_network, l_args[1]);
+		std::string l_key = l_ini->GetAeadKey(l_network, l_args[2]);
+		if(!l_target.empty())
+			l_status = "error";
+		else if(l_key.empty())
+			l_status = "no_key";
+		else if(l_ini->SetAeadKey(l_network, l_args[1], l_key))
+			l_status = "ok";
+		OPENSSL_cleanse(l_key.data(), l_key.size());
+		OPENSSL_cleanse(l_target.data(), l_target.size());
+	}
+	strcpy_s(data, s_maxMircReturnBytes, l_status);
+	return MIRC_RET_DATA_RETURN;
+}
+
+
 MIRC_DLL_EXPORT(FiSH_WriteKey10)
 {
 	if(data && *data)
