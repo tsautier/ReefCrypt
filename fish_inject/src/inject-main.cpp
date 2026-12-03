@@ -495,17 +495,9 @@ extern "C" void __stdcall LoadDll(LOADINFO * info)
 		return;
 	}
 
-	CPatch::Initialize();
-
-	s_engines = std::make_shared<CInjectEngines>();
-
-	HINSTANCE hInstWs2 = nullptr;
-	connect_proc xconnect = nullptr;
-	send_proc xsend = nullptr;
-	recv_proc xrecv = nullptr;
-	closesocket_proc xclosesock = nullptr;
-
-	hInstWs2 = ::GetModuleHandleW(L"ws2_32.dll");
+	// Resolve and check every function we are going to hook before installing any patch,
+	// so a failure cannot leave mIRC with only part of the hooks in place.
+	HINSTANCE hInstWs2 = ::GetModuleHandleW(L"ws2_32.dll");
 	if (hInstWs2 == nullptr)
 	{
 		hInstWs2 = ::LoadLibraryW(L"ws2_32.dll");
@@ -521,11 +513,11 @@ extern "C" void __stdcall LoadDll(LOADINFO * info)
 		return;
 	}
 
-	// patch WinSock calls:
-	xconnect = (connect_proc)::GetProcAddress(hInstWs2, "connect");
-	xsend = (send_proc)::GetProcAddress(hInstWs2, "send");
-	xrecv = (recv_proc)::GetProcAddress(hInstWs2, "recv");
-	xclosesock = (closesocket_proc)::GetProcAddress(hInstWs2, "closesocket");
+	// WinSock calls:
+	const auto xconnect = (connect_proc)::GetProcAddress(hInstWs2, "connect");
+	const auto xsend = (send_proc)::GetProcAddress(hInstWs2, "send");
+	const auto xrecv = (recv_proc)::GetProcAddress(hInstWs2, "recv");
+	const auto xclosesock = (closesocket_proc)::GetProcAddress(hInstWs2, "closesocket");
 
 	if (xconnect == nullptr || xsend == nullptr || xrecv == nullptr || xclosesock == nullptr)
 	{
@@ -537,13 +529,8 @@ extern "C" void __stdcall LoadDll(LOADINFO * info)
 		return;
 	}
 
-	s_patchConnect = std::make_unique<CPatch>(xconnect, my_connect, s_lpfn_connect);
-	s_patchSend = std::make_unique<CPatch>(xsend, my_send, s_lpfn_send);
-	s_patchRecv = std::make_unique<CPatch>(xrecv, my_recv, s_lpfn_recv);
-	s_patchCloseSocket = std::make_unique<CPatch>(xclosesock, my_closesocket, s_lpfn_closesocket);
-
-	// patch legacy WinSock calls (may be used by OpenSSL DLLs):
-	HINSTANCE hInstWsOld = ::GetModuleHandleW(L"wsock32.dll");
+	// legacy WinSock calls (may be used by OpenSSL DLLs), optional:
+	const HINSTANCE hInstWsOld = ::GetModuleHandleW(L"wsock32.dll");
 
 	send_proc xsend_legacy = nullptr;
 	recv_proc xrecv_legacy = nullptr;
@@ -554,18 +541,13 @@ extern "C" void __stdcall LoadDll(LOADINFO * info)
 		xrecv_legacy = (recv_proc)::GetProcAddress(hInstWsOld, "recv");
 	}
 
-	if (xsend_legacy != nullptr && xsend_legacy != xsend)
-		s_patchSendLegacy = std::make_unique<CPatch>(xsend_legacy, my_send_legacy, s_lpfn_send_legacy);
-	if (xrecv_legacy != nullptr && xrecv_legacy != xrecv)
-		s_patchRecvLegacy = std::make_unique<CPatch>(xrecv_legacy, my_recv_legacy, s_lpfn_recv_legacy);
+	// OpenSSL calls:
+	const auto xsslwrite = (SSL_write_proc)::GetProcAddress(hInstSSLLib, "SSL_write");
+	const auto xsslread = (SSL_read_proc)::GetProcAddress(hInstSSLLib, "SSL_read");
+	const auto xsslgetfd = (SSL_get_fd_proc)::GetProcAddress(hInstSSLLib, "SSL_get_fd");
+	const auto xsslinitfinished = (SSL_is_init_finished_proc)::GetProcAddress(hInstSSLLib, "SSL_is_init_finished");
 
-	// patch OpenSSL calls:
-	SSL_write_proc xsslwrite = (SSL_write_proc)::GetProcAddress(hInstSSLLib, "SSL_write");
-	SSL_read_proc xsslread = (SSL_read_proc)::GetProcAddress(hInstSSLLib, "SSL_read");
-	_SSL_get_fd = (SSL_get_fd_proc)::GetProcAddress(hInstSSLLib, "SSL_get_fd");
-	_SSL_is_init_finished = (SSL_is_init_finished_proc)::GetProcAddress(hInstSSLLib, "SSL_is_init_finished");
-
-	if (xsslwrite == nullptr || xsslread == nullptr || _SSL_get_fd == nullptr || _SSL_is_init_finished == nullptr)
+	if (xsslwrite == nullptr || xsslread == nullptr || xsslgetfd == nullptr || xsslinitfinished == nullptr)
 	{
 		::MessageBoxW(info->mHwnd,
 			L"FiSH 10 failed to load: one or more required libssl-3.dll exports are missing.",
@@ -574,6 +556,24 @@ extern "C" void __stdcall LoadDll(LOADINFO * info)
 
 		return;
 	}
+
+	// everything is there, install the patches:
+	CPatch::Initialize();
+
+	s_engines = std::make_shared<CInjectEngines>();
+
+	_SSL_get_fd = xsslgetfd;
+	_SSL_is_init_finished = xsslinitfinished;
+
+	s_patchConnect = std::make_unique<CPatch>(xconnect, my_connect, s_lpfn_connect);
+	s_patchSend = std::make_unique<CPatch>(xsend, my_send, s_lpfn_send);
+	s_patchRecv = std::make_unique<CPatch>(xrecv, my_recv, s_lpfn_recv);
+	s_patchCloseSocket = std::make_unique<CPatch>(xclosesock, my_closesocket, s_lpfn_closesocket);
+
+	if (xsend_legacy != nullptr && xsend_legacy != xsend)
+		s_patchSendLegacy = std::make_unique<CPatch>(xsend_legacy, my_send_legacy, s_lpfn_send_legacy);
+	if (xrecv_legacy != nullptr && xrecv_legacy != xrecv)
+		s_patchRecvLegacy = std::make_unique<CPatch>(xrecv_legacy, my_recv_legacy, s_lpfn_recv_legacy);
 
 	s_patchSSLWrite = std::make_unique<CPatch>(xsslwrite, my_SSL_write, s_lpfn_SSL_write);
 	s_patchSSLRead = std::make_unique<CPatch>(xsslread, my_SSL_read, s_lpfn_SSL_read);

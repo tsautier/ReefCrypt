@@ -16,9 +16,9 @@ protected:
 	std::string FindBlowKey(const std::string& a_network, const std::string& a_contact,
 		bool& ar_cbc, std::string& ar_alias, bool& ar_keyUnreadable) const;
 	std::string ResolveBlowKey(const std::string& a_network, const std::string& a_contact,
-		bool& ar_cbc, std::string& ar_alias, bool& ar_keyUnreadable) const;
+		bool& ar_cbc, bool& ar_aliasBroken, bool& ar_keyUnreadable) const;
 	bool DeleteBlowKey(const std::string& a_name) const;
-	bool WriteBlowKey(const std::string& a_name, const std::string& a_value) const;
+	bool WriteBlowKey(const std::string& a_name, const std::string& a_value, bool a_enforceMaxLength = true) const;
 	bool GetSectionBool(const std::string& a_name, const wchar_t* a_key, bool a_default) const;
 	std::wstring GetSectionValue(const std::string& a_name, const wchar_t* a_key) const;
 	bool SetSectionValue(const std::string& a_name, const wchar_t* a_key, const wchar_t* a_value) const;
@@ -46,8 +46,9 @@ public:
 	// A "+OK " key that fails to decrypt (e.g. malformed value) sets ar_keyUnreadable so it is not
 	// treated as an unkeyed contact. A wrong ini password is NOT detected: Blowfish ECB has no
 	// integrity check, so such a key decrypts to garbage and is returned as if valid.
+	// ar_aliasBroken: the contact has a legacy Alias= entry that resolves to no key.
 	std::string GetBlowKey(const std::string& a_network, const std::string& a_contact,
-		bool& ar_cbc, bool* ar_keyUnreadable = nullptr) const;
+		bool& ar_cbc, bool* ar_keyUnreadable = nullptr, bool* ar_aliasBroken = nullptr) const;
 	bool DeleteBlowKey(const std::string& a_network, const std::string& a_contact) const;
 	bool WriteBlowKey(const std::string& a_network, const std::string& a_contact, const std::string& a_value) const;
 	bool GetSectionBool(const std::string& a_network, const std::string& a_contact, const wchar_t* a_key, bool a_default) const;
