@@ -23,7 +23,8 @@ try {
         "$PSScriptRoot\aead-scope-test.cpp" "$repo\fish_10\src\blowini.cpp" "$repo\fish_10\src\util.cpp" `
         "$repo\fish_10\src\blowfish.cpp" /link "/LIBPATH:$repo\lib" libcrypto.lib wininet.lib
     if ($LASTEXITCODE -ne 0) { throw 'The AEAD key scope test did not compile.' }
-    & .\aead-scope-test.exe
+    Copy-Item -LiteralPath "$repo\lib\libcrypto-legacy.dll" -Destination $temp.FullName
+    & .\aead-scope-test.exe (Join-Path $temp.FullName 'libcrypto-legacy.dll')
     if ($LASTEXITCODE -ne 0) { throw 'The AEAD key scope test failed.' }
 
     $env:OPENSSL_CONF = Join-Path $temp.FullName 'openssl.cnf'

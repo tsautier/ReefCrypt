@@ -23,4 +23,3 @@ EXPORTS
 	FiSH_WriteAeadKey10
 	FiSH_DelAeadKey10
 	FiSH_GenAeadKey10
-	FiSH_GetAeadError10

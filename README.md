@@ -101,8 +101,10 @@ files from the same FireDaemon OpenSSL 3.5 LTS ZIP to the folder containing
 | `x86/lib/ossl-modules/legacy.dll` | `libcrypto-legacy.dll` |
 
 Set `load=1` in the `[ssl]` section of `mirc.ini`, restart mIRC, and run
-`/fishdebug`. Check that `SSL ready` is `$true`, `SSL mode` is `1`, and
-`GetKey10` returns `HelloWorld`. This setup was reported to work with
+`/fishdebug`. Check that `SSL ready` is `$true` and `SSL mode` is `1`.
+To check key storage, run `/FiSH.setkey #fish-test test-key` on a connected
+network, verify it with `/FiSH.showkey #fish-test`, then remove it with
+`/FiSH.removekey #fish-test`. This setup was reported to work with
 mIRC 7.83 using OpenSSL 3.6.0 and with mIRC 7.85 using OpenSSL 3.5.9.
 [mIRC 7.83 report](https://github.com/flakes/mirc_fish_10/issues/80#issuecomment-3651525338),
 [mIRC 7.85 report](https://github.com/flakes/mirc_fish_10/issues/80#issuecomment-6372411019)
@@ -134,17 +136,18 @@ not if they do.
 
 ## ABOUT
 
-fish_10.mrc is mostly a 1:1 copy of FiSH.mrc, with quite a number of modifications to
-enable proper Windows Vista and 7 support, to facilitate DLL loading, for CBC mode and
-multi-network awareness.
+ReefCrypt's `fish_10.mrc` is derived from the FiSH 10 script (by flakes, itself based
+on FiSH 1.30 by RXD), restructured for ReefCrypt. It retains the
+script filename, the `/FiSH.*` and `/keyx` commands, the existing `blow.ini` profiles,
+and DH1080 key exchange with ECB and optional CBC negotiation.
 
-I would like to thank RXD for the work he has put into the FiSH addon over the last
-few years. However, he has been slow with updates and unwilling to open source a
-simple mIRC addon like this, so someone had to take over!
+RXD wrote the original FiSH 1.30 add-on. The historical FiSH 10 script adapted RXD's
+`FiSH.mrc` with changes by flakes. The repository history records that earlier work.
 
-FiSH 10 utilizes "MinHook" by TsudaKageyu, thanks. It contains some code from
-http://dirtirc.sourceforge.net/ (blowfish core) and some utility methods from
-http://code.google.com/p/infekt/ (which is an excellent NFO viewer by the way).
+FiSH 10 uses [MinHook](https://github.com/TsudaKageyu/minhook) by TsudaKageyu and
+utility methods from [iNFekt](http://code.google.com/p/infekt/). Earlier releases
+used code from [DirtIRC](https://dirtirc.sourceforge.net/) for Blowfish ECB.
+The current Blowfish ECB implementation uses OpenSSL and preserves the FiSH wire format.
 The rest of the code is what I contributed myself and is licensed under the
 "Go fuck yourself, it's free!" license.
 
@@ -199,6 +202,10 @@ The suggested workaround is using $chr(183) instead of "·".
 When using psyBNC's multi-network feature (network prefixes), it's VITAL that you define one of
 your networks as "main network". Otherwise, psyBNC won't send a NETWORK name when connecting
 and all DH1080 key exchanges as well as some other things will fail silently.
+
+Outgoing messages fail closed: if a key is configured for a network/contact but cannot be read
+(for example a malformed "+OK " value), the line is not sent at all (it is never sent in plain text,
+and no global key is used instead). mIRC shows "*** ReefCrypt: message to <target> NOT sent: ...".
 
 ## THE FUTURE
 

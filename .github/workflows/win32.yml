@@ -25,6 +25,10 @@ jobs:
         shell: pwsh
         run: ./scripts/bootstrap-openssl.ps1
 
+      - name: Test legacy key scope
+        shell: pwsh
+        run: ./tests/test-legacy-scope.ps1
+
       - name: Compile both ReefCrypt DLLs
         shell: pwsh
         run: |

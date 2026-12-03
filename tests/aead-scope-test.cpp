@@ -1,9 +1,17 @@
 #include "fish-internal.h"
 #include <cassert>
+#include <cstdio>
+#include <openssl/provider.h>
 #include <string_view>
 
-int main()
+int main(int argc, char** argv)
 {
+	// AEAD keys are wrapped with Blowfish ECB, which needs the legacy provider like the injector loads.
+	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, argv[1]))
+	{
+		std::fputs("Could not load the OpenSSL legacy provider.\n", stderr);
+		return 1;
+	}
 	wchar_t path[MAX_PATH];
 	assert(GetFullPathNameW(L"scope-test.ini", MAX_PATH, path, nullptr));
 	CBlowIni ini(path);

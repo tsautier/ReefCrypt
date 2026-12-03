@@ -3,6 +3,9 @@
 #include "mircdll.h"
 #include "aead.h"
 #include <atomic>
+#include "mircsendmessageapi.h"
+#include <cctype>
+#include <cstring>
 #include <thread>
 #include <openssl/crypto.h>
 
@@ -27,7 +30,7 @@ static std::shared_ptr<CBlowIni> GetBlowIni()
 std::map<HANDLE, std::string> s_socketMap;
 static CRITICAL_SECTION s_socketMapLock;
 static DWORD s_maxMircReturnBytes = MIRC_PARAM_DATA_LENGTH_LOW;
-static std::atomic<const char*> s_aeadError{nullptr};
+static HWND s_mircWindow = nullptr;
 static std::atomic<bool> s_engineRegistered{false};
 
 
@@ -75,9 +78,19 @@ static char* CopyIrcLine(std::string_view a_line)
 }
 
 
+static void EchoToMirc(const std::string& a_text)
+{
+	if(!s_mircWindow)
+		return;
+
+	CMIRCSendMessageAPI l_api(s_mircWindow);
+	if(!l_api.Connect() || !l_api.SendCommand("/echo -ac highlight " + a_text))
+		::OutputDebugStringA("ReefCrypt: could not echo an error message to mIRC.\n");
+}
+
 static char* DropAeadMessage(const char* a_reason)
 {
-	s_aeadError.store(a_reason);
+	EchoToMirc(std::string("*** ReefCrypt AEAD: ") + a_reason);
 	// A non-null, empty replacement consumes the original outgoing IRC line.
 	return CopyIrcLine({});
 }
@@ -605,7 +618,7 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 			if(a_ini.HasAeadKeyForTarget(std::string(l_target))
 				|| (l_contact != l_target && a_ini.HasAeadKeyForTarget(std::string(l_contact))))
 			{
-				s_aeadError.store("FiSH AEAD: warning, NOTICE is not protected by AEAD. Legacy settings apply to it.");
+				EchoToMirc("*** ReefCrypt AEAD: warning, NOTICE is not protected by AEAD. Legacy settings apply to it.");
 				break;
 			}
 			if(l_comma == std::string_view::npos)
@@ -633,7 +646,7 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 		// not make a known protected target silently switch to a weaker mode.
 		if(a_ini.HasAeadKeyForTarget(std::string(l_target))
 			|| (l_contact != l_target && a_ini.HasAeadKeyForTarget(std::string(l_contact))))
-			return DropAeadMessage("FiSH AEAD: message blocked because the network or target spelling does not match the key.");
+			return DropAeadMessage("message blocked because the network or target spelling does not match the key.");
 		if(l_comma == std::string_view::npos)
 			break;
 	}
@@ -645,15 +658,15 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 		return DropAeadMessage(a_reason);
 	};
 	if(!a_ini.GetBool(L"process_outgoing", true))
-		return l_reject("FiSH AEAD: message blocked because outgoing encryption is disabled.");
+		return l_reject("message blocked because outgoing encryption is disabled.");
 	const size_t l_bodyStart = l_line.find_first_not_of(' ', l_targetEnd);
 	if(!l_privmsg || l_targets.find(',') != std::string_view::npos || l_bodyStart == std::string_view::npos)
-		return l_reject("FiSH AEAD: unsupported IRC message format.");
+		return l_reject("unsupported IRC message format.");
 	const bool l_hasColon = l_line[l_bodyStart] == ':';
 	const auto l_plaintext = l_line.substr(l_bodyStart + l_hasColon);
 	if(l_plaintext.empty() || l_plaintext.front() == 0x01
 		|| (!l_hasColon && l_plaintext.find(' ') != std::string_view::npos))
-		return l_reject("FiSH AEAD: unsupported IRC message format.");
+		return l_reject("unsupported IRC message format.");
 
 	fish_aead::Key l_key{};
 	std::string l_frame;
@@ -661,14 +674,29 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	OPENSSL_cleanse(l_key.data(), l_key.size());
 	OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
 	if(!l_sealed)
-		return DropAeadMessage("FiSH AEAD: message could not be encrypted.");
+		return DropAeadMessage("message could not be encrypted.");
 
 	// Reserve space for the server's :nick!user@host prefix on a relayed line.
 	// Message tags have their own IRCv3 budget outside this length.
 	constexpr size_t RelayPrefixAllowance = 128;
 	if(l_bodyStart - l_cmdStart + 1 + l_frame.size() + 2 + RelayPrefixAllowance > 512)
-		return DropAeadMessage("FiSH AEAD: message is too long for an IRC line.");
+		return DropAeadMessage("message is too long for an IRC line.");
 	return CopyIrcLine(std::string(l_line.substr(0, l_bodyStart)) + ":" + l_frame + "\r\n");
+}
+
+
+static char* SuppressFailedEncryption(const std::string& a_target, const char* a_reason)
+{
+	// The target is attacker-influenced text going into an mIRC command: keep a safe subset only.
+	std::string l_safeTarget;
+	for(const char c : a_target)
+		l_safeTarget += (std::isalnum(static_cast<unsigned char>(c)) || std::strchr("#&+!_-.~", c)) && c ? c : '?';
+
+	const std::string l_msg = "*** ReefCrypt: message to " + l_safeTarget + " NOT sent: " + a_reason;
+	::OutputDebugStringA(("ReefCrypt: " + l_msg + "\n").c_str());
+	EchoToMirc(l_msg);
+	// An empty replacement tells the injector to drop the line.
+	return new char[1]{};
 }
 
 
@@ -821,21 +849,15 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	}
 
 	// get blowfish key...
-	bool l_cbc, l_aliasBroken;
-	std::string l_blowKey = l_ini->GetBlowKey(l_networkName, l_target, l_cbc, l_aliasBroken);
+	bool l_cbc;
+	bool l_keyUnreadable, l_aliasBroken;
+	std::string l_blowKey = l_ini->GetBlowKey(l_networkName, l_target, l_cbc, &l_keyUnreadable, &l_aliasBroken);
 
+	// Fail closed: a contact that should be encrypted is never sent plaintext.
 	if(l_aliasBroken)
-	{
-		// The contact is configured to share another contact's key, but that key is gone.
-		// Fail closed: drop the line instead of sending it in plaintext.
-		::OutputDebugStringA("FiSH: blocked outgoing message, Alias= entry resolves to no key\n");
-		char* l_blocked = new char[1];
-		*l_blocked = 0;
-		return l_blocked;
-	}
-
+		return SuppressFailedEncryption(l_target, "its Alias= entry resolves to no key");
 	if(l_blowKey.empty())
-		return nullptr;
+		return l_keyUnreadable ? SuppressFailedEncryption(l_target, "stored key could not be read") : nullptr;
 
 	// put together new message:
 	std::string l_newMsg;
@@ -849,6 +871,8 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	else
 	{
 		blowfish_encrypt_auto(l_cbc, l_message, l_newMsg, l_blowKey);
+		if(l_newMsg.empty())
+			return SuppressFailedEncryption(l_target, "encryption failed");
 
 		l_newMsg =
 			l_tag +
@@ -1002,16 +1026,6 @@ MIRC_DLL_EXPORT(FiSH_DelAeadKey10)
 	const auto l_args = SplitString(data, " ");
 	const bool l_success = l_args.size() == 2 && GetBlowIni()->SetAeadKey(AeadNetworkName(l_args[0]), l_args[1], {});
 	strcpy_s(data, s_maxMircReturnBytes, l_success ? "ok" : "error");
-	return MIRC_RET_DATA_RETURN;
-}
-
-
-MIRC_DLL_EXPORT(FiSH_GetAeadError10)
-{
-	const char* l_error = s_aeadError.exchange(nullptr);
-	if(!data)
-		return MIRC_RET_HALT;
-	strcpy_s(data, s_maxMircReturnBytes, l_error ? l_error : "");
 	return MIRC_RET_DATA_RETURN;
 }
 
@@ -1453,6 +1467,7 @@ static PFishEngineRegistration reg;
 MIRC_EXPORT_SIG(void) LoadDll(LOADINFO* info)
 {
 	info->mKeep = TRUE;
+	s_mircWindow = info->mHwnd;
 	info->mUnicode = FALSE; // no point in converting back&forth with sockets
 	s_maxMircReturnBytes = info->mBytes;
 

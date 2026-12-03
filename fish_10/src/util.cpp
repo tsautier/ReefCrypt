@@ -1,5 +1,6 @@
 #include "fish-internal.h"
 #include <WinInet.h>
+#include <cstring>
 #include <openssl/bio.h>
 #include <openssl/evp.h>
 #include <openssl/buffer.h>
@@ -56,77 +57,64 @@ void StrTrimRight(std::string& a_str)
 }
 
 
-/* source: http://code.google.com/p/infekt/source/browse/trunk/src/lib/util.cpp?r=200
- GPL licensed */
+namespace
+{
+	struct InetHandle
+	{
+		HINTERNET h;
+		explicit InetHandle(HINTERNET a_h) : h(a_h) {}
+		~InetHandle() { if (h) ::InternetCloseHandle(h); }
+		InetHandle(const InetHandle&) = delete;
+		InetHandle& operator=(const InetHandle&) = delete;
+	};
+}
 
+// Fetches a small plain-text document over HTTP(S).
+// Returns an empty string on any failure, if the server does not announce a
+// Content-Length of less than 100 KiB, or if the body contains NUL bytes.
 std::string HttpDownloadTextFile(const std::wstring& a_url)
 {
-	HINTERNET hInet;
-	std::string sText;
-	BOOL bSuccess = TRUE;
+	constexpr DWORD kTimeoutMs = 3000;
+	constexpr DWORD kMaxSize = 100 * 1024;
 
-	hInet = ::InternetOpen(L"HttpDownloadTextFile/1.0", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+	InetHandle l_session(::InternetOpenW(L"ReefCrypt/1.0", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0));
+	if (!l_session.h)
+		return {};
 
-	if (hInet)
+	DWORD l_timeout = kTimeoutMs;
+	::InternetSetOptionW(l_session.h, INTERNET_OPTION_CONNECT_TIMEOUT, &l_timeout, sizeof(l_timeout));
+
+	const DWORD l_flags = INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_PRAGMA_NOCACHE |
+		INTERNET_FLAG_NO_COOKIES | INTERNET_FLAG_NO_AUTH;
+
+	InetHandle l_request(::InternetOpenUrlW(l_session.h, a_url.c_str(), nullptr, 0, l_flags, 0));
+	if (!l_request.h)
+		return {};
+
+	DWORD l_length = 0;
+	DWORD l_lengthSize = sizeof(l_length);
+	if (!::HttpQueryInfoW(l_request.h, HTTP_QUERY_CONTENT_LENGTH | HTTP_QUERY_FLAG_NUMBER, &l_length, &l_lengthSize, nullptr)
+		|| l_length == 0 || l_length >= kMaxSize)
+		return {};
+
+	std::string l_body;
+	char l_chunk[4096];
+
+	for (;;)
 	{
-		HINTERNET hRequest;
-		DWORD dwTimeBuffer = 3000;
-
-		::InternetSetOption(hInet, INTERNET_OPTION_CONNECT_TIMEOUT, &dwTimeBuffer, sizeof(dwTimeBuffer));
-
-		hRequest = ::InternetOpenUrl(hInet, a_url.c_str(), nullptr, 0,
-			INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_PRAGMA_NOCACHE |
-			INTERNET_FLAG_NO_COOKIES | INTERNET_FLAG_NO_AUTH, 0);
-
-		::InternetSetOption(hRequest, INTERNET_OPTION_IGNORE_OFFLINE, nullptr, 0);
-
-		if (hRequest)
-		{
-			long long uFileSize = 0;
-
-			if (true)
-			{
-				DWORD dContentLength = 0;
-				DWORD dContentLengthVarSize = sizeof(dContentLength);
-
-				if (::HttpQueryInfo(hRequest, HTTP_QUERY_CONTENT_LENGTH | HTTP_QUERY_FLAG_NUMBER, &dContentLength, &dContentLengthVarSize, nullptr) == TRUE)
-				{
-					uFileSize = dContentLength;
-				}
-			}
-
-			if (uFileSize && uFileSize < 100 * 1024)
-			{
-				char szBuffer[8192] = { 0 };
-				DWORD dwRead;
-
-				while (::InternetReadFile(hRequest, szBuffer, 8191, &dwRead))
-				{
-					if (!dwRead || dwRead > 8191)
-					{
-						break;
-					}
-
-					if (lstrlenA(szBuffer) == dwRead)
-					{
-						sText += szBuffer;
-					}
-					else
-					{
-						// we got some binary stuff, but we don't want any.
-						bSuccess = FALSE;
-						break;
-					}
-				}
-			}
-
-			::InternetCloseHandle(hRequest);
-		}
-
-		::InternetCloseHandle(hInet);
+		DWORD l_read = 0;
+		if (!::InternetReadFile(l_request.h, l_chunk, sizeof(l_chunk), &l_read))
+			return {};
+		if (l_read == 0)
+			break;
+		if (std::memchr(l_chunk, '\0', l_read) != nullptr)
+			return {};
+		l_body.append(l_chunk, l_read);
+		if (l_body.size() >= kMaxSize)
+			return {};
 	}
 
-	return (bSuccess ? sText : "");
+	return l_body;
 }
 
 
@@ -313,82 +301,42 @@ std::string SimpleMIRCParser(const std::string& a_str)
 }
 
 
-/* Source: glib (GNU Lesser General Public License) */
-
-#define CONTINUATION_CHAR                           \
- do {                                     \
-  if ((*(unsigned char *)p & 0xc0) != 0x80) /* 10xxxxxx */ \
-    goto error;                                     \
-  val <<= 6;                                        \
-  val |= (*(unsigned char *)p) & 0x3f;                     \
- } while(0);
-
-#define UNICODE_VALID(Char)                   \
-	((Char) < 0x110000 &&                     \
-	(((Char) & 0xFFFFF800) != 0xD800) &&     \
-	((Char) < 0xFDD0 || (Char) > 0xFDEF) &&  \
-	((Char) & 0xFFFE) != 0xFFFE)
-
-
+// Strict UTF-8 check for a NUL-terminated string: rejects overlong forms,
+// surrogates, code points above U+10FFFF and Unicode noncharacters.
 bool Utf8Validate(const char* a_str)
 {
-	unsigned int val = 0, min = 0;
-	const char* p;
+	if (!a_str)
+		return false;
 
-	for (p = a_str; *p; p++)
+	const auto* p = reinterpret_cast<const unsigned char*>(a_str);
+
+	while (*p)
 	{
-		if (*(unsigned char*)p < 128)
-			/* done */;
-		else
-		{
-			const char* last;
-
-			last = p;
-			if ((*(unsigned char*)p & 0xe0) == 0xc0) /* 110xxxxx */
-			{
-				if ((*(unsigned char*)p & 0x1e) == 0)
-					goto error;
-				p++;
-				if ((*(unsigned char*)p & 0xc0) != 0x80) /* 10xxxxxx */
-					goto error;
-			}
-			else
-			{
-				if ((*(unsigned char*)p & 0xf0) == 0xe0) /* 1110xxxx */
-				{
-					min = (1 << 11);
-					val = *(unsigned char*)p & 0x0f;
-					goto TWO_REMAINING;
-				}
-				else if ((*(unsigned char*)p & 0xf8) == 0xf0) /* 11110xxx */
-				{
-					min = (1 << 16);
-					val = *(unsigned char*)p & 0x07;
-				}
-				else
-					goto error;
-
-				p++;
-				CONTINUATION_CHAR;
-			TWO_REMAINING:
-				p++;
-				CONTINUATION_CHAR;
-				p++;
-				CONTINUATION_CHAR;
-
-				if (val < min)
-					goto error;
-
-				if (!UNICODE_VALID(val))
-					goto error;
-			}
-
+		const unsigned char l_lead = *p++;
+		if (l_lead < 0x80)
 			continue;
 
-		error:
-			return (last != 0);
+		unsigned int l_cp;
+		int l_trail;
+		unsigned int l_min;
+
+		if ((l_lead & 0xE0) == 0xC0) { l_cp = l_lead & 0x1F; l_trail = 1; l_min = 0x80; }
+		else if ((l_lead & 0xF0) == 0xE0) { l_cp = l_lead & 0x0F; l_trail = 2; l_min = 0x800; }
+		else if ((l_lead & 0xF8) == 0xF0) { l_cp = l_lead & 0x07; l_trail = 3; l_min = 0x10000; }
+		else return false;
+
+		for (int i = 0; i < l_trail; ++i, ++p)
+		{
+			if ((*p & 0xC0) != 0x80) // also stops at the terminating NUL
+				return false;
+			l_cp = (l_cp << 6) | (*p & 0x3F);
 		}
+
+		const bool l_noncharacter = (l_cp >= 0xFDD0 && l_cp <= 0xFDEF) || (l_cp & 0xFFFE) == 0xFFFE;
+
+		if (l_cp < l_min || l_cp > 0x10FFFF || (l_cp >= 0xD800 && l_cp <= 0xDFFF) || l_noncharacter)
+			return false;
 	}
 
-	return (p != 0);
+	return true;
 }
