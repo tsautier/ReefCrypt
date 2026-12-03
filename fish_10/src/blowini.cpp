@@ -3,6 +3,14 @@
 
 #define INI_SECTION L"FiSH"
 
+static constexpr wchar_t ALIAS_ITEM[] = L"Alias";
+static constexpr int MAX_ALIAS_HOPS = 8;
+
+static bool IsAliasContact(const std::string& a_contact)
+{
+	return !a_contact.empty() && a_contact.find_first_of(": \t\r\n") == std::string::npos;
+}
+
 
 CBlowIni::CBlowIni(std::wstring a_iniPath)
 {
@@ -53,6 +61,13 @@ bool CBlowIni::GetBool(const wchar_t* a_key, bool a_default) const
 	const std::wstring l_val = GetStringW(a_key, (a_default ? L"1" : L"0"));
 
 	return (l_val.empty() ? a_default : (l_val[0] != L'0' && l_val[0] != L'n' && l_val[0] != L'N'));
+}
+
+
+size_t CBlowIni::MaxKeyLength(bool a_cbc) const
+{
+	// Only ECB supports the legacy OpenSSL key schedule extension up to 72 bytes.
+	return (a_cbc || GetBool(L"enforce_max_key_length", true)) ? 56 : 72;
 }
 
 
@@ -124,7 +139,8 @@ std::string CBlowIni::GetBlowKey(const std::string& a_name, bool& ar_cbc) const
 		}
 	}
 
-	if(l_blowKey.find("+OK ") == 0)
+	const bool l_obfuscated = l_blowKey.find("+OK ") == 0;
+	if(l_obfuscated)
 	{
 		// the blowfish_decrypt must not change in a way that makes it stop
 		// making a copy of the first argument or this will blow up.
@@ -134,23 +150,125 @@ std::string CBlowIni::GetBlowKey(const std::string& a_name, bool& ar_cbc) const
 		}
 	}
 
-	ar_cbc = (HasCBCPrefix(l_blowKey, true) || GetSectionBool(a_name, L"cbc", false));
+	ar_cbc = GetSectionBool(a_name, L"cbc", false);
+	// An obfuscated CBC key with a separate mode flag can itself start with "cbc:".
+	if(!ar_cbc || !l_obfuscated)
+		ar_cbc = HasCBCPrefix(l_blowKey, true) || ar_cbc;
 
 	return l_blowKey;
 }
 
 
-std::string CBlowIni::GetBlowKey(const std::string& a_network, const std::string& a_contact, bool& ar_cbc) const
+std::string CBlowIni::FindBlowKey(const std::string& a_network, const std::string& a_contact,
+	bool& ar_cbc, std::string& ar_alias) const
 {
-	std::string l_result = GetBlowKey(a_network + ":" + a_contact, ar_cbc);
+	const UINT l_codePage = m_noLegacy ? CP_UTF8 : CP_ACP;
+	const std::string l_networkSection = a_network + ":" + a_contact;
+	ar_cbc = false;
+	ar_alias = UnicodeToCp(l_codePage, GetSectionValue(l_networkSection, ALIAS_ITEM));
+	if(!ar_alias.empty())
+		return {};
 
+	std::string l_result = GetBlowKey(l_networkSection, ar_cbc);
 	if(!m_noLegacy && l_result.empty())
 	{
-		// fall back to legacy non-network name-prefixed section:
+		ar_alias = UnicodeToCp(l_codePage, GetSectionValue(a_contact, ALIAS_ITEM));
+		if(!ar_alias.empty())
+		{
+			ar_cbc = false;
+			return {};
+		}
 		l_result = GetBlowKey(a_contact, ar_cbc);
 	}
 
 	return l_result;
+}
+
+
+std::string CBlowIni::ResolveBlowKey(const std::string& a_network, const std::string& a_contact,
+	bool& ar_cbc, bool& ar_aliasBroken) const
+{
+	// Alias= entries are no longer written, but older blow.ini files may still contain them.
+	// Follow them a bounded number of hops; a chain that ends without a key is reported as
+	// broken so callers can refuse to send plaintext instead of treating it as "no key".
+	std::string l_contact = a_contact, l_alias;
+	ar_aliasBroken = false;
+
+	for(int l_hop = 0; l_hop <= MAX_ALIAS_HOPS; l_hop++)
+	{
+		std::string l_key = FindBlowKey(a_network, l_contact, ar_cbc, l_alias);
+		if(l_alias.empty())
+		{
+			if(l_hop > 0 && l_key.empty())
+				break;
+			return l_key;
+		}
+		if(!IsAliasContact(l_alias))
+			break;
+		l_contact = l_alias;
+	}
+
+	ar_cbc = false;
+	ar_aliasBroken = true;
+	return {};
+}
+
+
+std::string CBlowIni::GetBlowKey(const std::string& a_network, const std::string& a_contact, bool& ar_cbc) const
+{
+	bool l_aliasBroken;
+	return ResolveBlowKey(a_network, a_contact, ar_cbc, l_aliasBroken);
+}
+
+
+std::string CBlowIni::GetBlowKey(const std::string& a_network, const std::string& a_contact, bool& ar_cbc,
+	bool& ar_aliasBroken) const
+{
+	return ResolveBlowKey(a_network, a_contact, ar_cbc, ar_aliasBroken);
+}
+
+
+CBlowIni::AliasWriteResult CBlowIni::WriteBlowAlias(const std::string& a_network,
+	const std::string& a_target, const std::string& a_source, bool a_trackNick) const
+{
+	if(!IsAliasContact(a_target) || !IsAliasContact(a_source))
+		return AliasWriteResult::Error;
+
+	bool l_cbc, l_aliasBroken;
+	const std::string l_key = ResolveBlowKey(a_network, a_source, l_cbc, l_aliasBroken);
+	if(l_key.empty())
+		return AliasWriteResult::NoKey;
+
+	const UINT l_codePage = m_noLegacy ? CP_UTF8 : CP_ACP;
+	const std::wstring l_targetSection = UnicodeFromCp(l_codePage, FixContactName(a_target));
+	const std::wstring l_sourceSection = UnicodeFromCp(l_codePage, FixContactName(a_source));
+	if(::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE,
+		l_targetSection.c_str(), -1, l_sourceSection.c_str(), -1) == CSTR_EQUAL)
+		return AliasWriteResult::Ok; // The target already owns the selected key.
+
+	std::wstring l_dhMode;
+	if(a_trackNick)
+	{
+		l_dhMode = GetSectionValue(a_network + ":" + a_source, L"dh1080_cbc");
+		if(l_dhMode.empty() && !m_noLegacy)
+			l_dhMode = GetSectionValue(a_source, L"dh1080_cbc");
+	}
+
+	// Copy the key (and its mode) so the target does not depend on the source section,
+	// which may later be deleted, re-keyed or reused by somebody else.
+	// The key was accepted when it was first stored, so do not re-apply the length limit.
+	const std::string l_value = (l_cbc ? "cbc:" : "") + l_key;
+	const auto l_write = [&](const std::string& a_section) {
+		if(!WriteBlowKey(a_section, l_value, false))
+			return false;
+		if(a_trackNick)
+			SetSectionValue(a_section, L"dh1080_cbc", l_dhMode.empty() ? nullptr : l_dhMode.c_str());
+		return true;
+	};
+	bool l_success = l_write(a_network + ":" + a_target);
+	if(!m_noLegacy)
+		l_success = l_write(a_target) || l_success;
+	return l_success ? AliasWriteResult::Ok : AliasWriteResult::Error;
 }
 
 
@@ -195,15 +313,15 @@ bool CBlowIni::DeleteBlowKey(const std::string& a_network, const std::string& a_
 }
 
 
-bool CBlowIni::WriteBlowKey(const std::string& a_name, const std::string& a_value) const
+bool CBlowIni::WriteBlowKey(const std::string& a_name, const std::string& a_value, bool a_enforceMaxLength) const
 {
 	const std::string l_iniSection = FixContactName(a_name);
 	std::wstring l_iniSectionW;
 	std::string l_keyActual(a_value), l_keyValue;
 	bool l_cbc = HasCBCPrefix(l_keyActual, true);
 
-	if (!l_cbc && a_value.size() > MAX_BLOWFISH_ECB_KEY_LENGTH_BYTES
-		&& GetBool(L"enforce_max_key_length", true))
+	if(l_keyActual.empty() || (a_enforceMaxLength && l_keyActual.size() > MaxKeyLength(l_cbc))
+		|| l_keyActual.find_first_of("\r\n") != std::string::npos)
 	{
 		return false;
 	}
@@ -253,6 +371,9 @@ bool CBlowIni::WriteBlowKey(const std::string& a_name, const std::string& a_valu
 		// delete cbc entry
 		::WritePrivateProfileStringW(l_iniSectionW.c_str(), L"cbc", nullptr, m_iniPath.c_str());
 	}
+
+	if(l_success && !GetSectionValue(a_name, ALIAS_ITEM).empty())
+		l_success = SetSectionValue(a_name, ALIAS_ITEM, nullptr);
 
 	return l_success;
 }
@@ -317,7 +438,16 @@ bool CBlowIni::GetSectionBool(const std::string& a_network, const std::string& a
 }
 
 
-bool CBlowIni::SetSectionValue(const std::string& a_name, const wchar_t* a_key, const std::wstring& a_value) const
+std::wstring CBlowIni::GetSectionValue(const std::string& a_name, const wchar_t* a_key) const
+{
+	const std::wstring l_section = UnicodeFromCp(m_noLegacy ? CP_UTF8 : CP_ACP, FixContactName(a_name));
+	wchar_t l_value[4096] = {0};
+	::GetPrivateProfileStringW(l_section.c_str(), a_key, L"", l_value, _countof(l_value), m_iniPath.c_str());
+	return l_value;
+}
+
+
+bool CBlowIni::SetSectionValue(const std::string& a_name, const wchar_t* a_key, const wchar_t* a_value) const
 {
 	const std::string l_iniSection = FixContactName(a_name);
 	std::wstring l_iniSectionW;
@@ -327,19 +457,19 @@ bool CBlowIni::SetSectionValue(const std::string& a_name, const wchar_t* a_key, 
 	if(m_noLegacy)
 	{
 		l_iniSectionW = UnicodeFromCp(CP_UTF8, l_iniSection);
-		l_success = (::WritePrivateProfileStringW(l_iniSectionW.c_str(), a_key, a_value.c_str(), m_iniPath.c_str()) != 0);
+		l_success = (::WritePrivateProfileStringW(l_iniSectionW.c_str(), a_key, a_value, m_iniPath.c_str()) != 0);
 	}
 	else
 	{
 		const std::string l_ansiFileName = UnicodeToCp(CP_ACP, m_iniPath),
-			l_ansiValue = UnicodeToCp(CP_ACP, a_value),
+			l_ansiValue = a_value ? UnicodeToCp(CP_ACP, a_value) : std::string(),
 			l_ansiKey = UnicodeToCp(CP_ACP, a_key);
 
 		l_iniSectionW = UnicodeFromCp(CP_ACP, l_iniSection);
 
-		if(::WritePrivateProfileStringA(l_iniSection.c_str(), l_ansiKey.c_str(), l_ansiValue.c_str(), l_ansiFileName.c_str()) == 0)
+		if(::WritePrivateProfileStringA(l_iniSection.c_str(), l_ansiKey.c_str(), a_value ? l_ansiValue.c_str() : nullptr, l_ansiFileName.c_str()) == 0)
 		{
-			l_success = (::WritePrivateProfileStringW(l_iniSectionW.c_str(), a_key, a_value.c_str(), m_iniPath.c_str()) != 0);
+			l_success = (::WritePrivateProfileStringW(l_iniSectionW.c_str(), a_key, a_value, m_iniPath.c_str()) != 0);
 		}
 	}
 
