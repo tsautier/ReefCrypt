@@ -11,7 +11,8 @@ try {
         "$repo\fish_10\src\blowfish.cpp" /link "/LIBPATH:$repo\lib" libcrypto.lib wininet.lib
     if ($LASTEXITCODE) { throw 'The legacy key scope test did not compile.' }
     Copy-Item -LiteralPath "$repo\lib\libcrypto-3.dll" -Destination $temp.FullName
-    & .\legacy-scope-test.exe
+    Copy-Item -LiteralPath "$repo\lib\libcrypto-legacy.dll" -Destination $temp.FullName
+    & .\legacy-scope-test.exe (Join-Path $temp.FullName 'libcrypto-legacy.dll')
     if ($LASTEXITCODE) { throw 'The legacy key scope test failed.' }
 }
 finally {
