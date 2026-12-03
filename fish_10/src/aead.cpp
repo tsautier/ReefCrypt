@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -30,7 +31,6 @@ constexpr std::size_t CounterSize = 8;
 constexpr std::size_t HeaderSize = SessionSize + TimestampSize + CounterSize;
 constexpr std::size_t TagSize = 16;
 constexpr std::size_t MaxWireSize = HeaderSize + MaxPlaintextLength + TagSize;
-constexpr std::size_t MaxReplayEpochs = 4096;
 constexpr std::size_t ReplayWindowSize = 64;
 constexpr std::string_view Base64url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -70,17 +70,32 @@ struct SendState
 	bool exhausted = false;
 };
 
-struct Epoch
-{
-	Session session{};
-	std::array<unsigned char, 32> keyDigest{};
-	auto operator<=>(const Epoch&) const = default;
-};
-
 struct ReplayWindow
 {
 	std::uint64_t highest;
 	std::uint64_t seen;
+};
+
+struct Epoch
+{
+	ReplayWindow window;
+	// Newest authenticated timestamp. Once it leaves the freshness window,
+	// every frame of this epoch is stale and the epoch can be forgotten.
+	std::int64_t newestTimestamp;
+	std::list<Session>::iterator recent;
+};
+
+struct KeyReplay
+{
+	std::map<Session, Epoch> epochs;
+	// Most recently used session first.
+	std::list<Session> recent;
+
+	void Erase(std::map<Session, Epoch>::iterator epoch)
+	{
+		recent.erase(epoch->second.recent);
+		epochs.erase(epoch);
+	}
 };
 
 struct State
@@ -91,7 +106,9 @@ struct State
 	std::map<Digest, SendState> senders;
 	// Every session this process has used to send, under any key.
 	std::set<Session> ownSessions;
-	std::map<Epoch, ReplayWindow> epochs;
+	// Replay state per conversation key, so that one conversation cannot
+	// displace the state of another.
+	std::map<Digest, KeyReplay> replay;
 };
 
 #ifdef FISH_AEAD_TEST
@@ -183,53 +200,70 @@ bool ReserveHeader(const Key& key, std::span<unsigned char, HeaderSize> header)
 	return true;
 }
 
-bool AcceptCounter(const Key& trafficKey, Header header)
+bool AcceptCounter(const Key& key, Header header)
 {
-	Epoch epoch;
-	std::copy_n(header.begin(), SessionSize, epoch.session.begin());
-	std::size_t digestLength = 0;
-	// Index the replay state without retaining the conversation or traffic key.
-	if (EVP_Q_digest(nullptr, "SHA256", nullptr, trafficKey.data(), trafficKey.size(),
-		epoch.keyDigest.data(), &digestLength) != 1 || digestLength != epoch.keyDigest.size())
+	Session session;
+	std::copy_n(header.begin(), SessionSize, session.begin());
+	Digest digest;
+	if (!KeyDigest(key, digest))
 		return false;
-
 	std::uint64_t counter = 0;
 	for (const auto byte : header.last<CounterSize>())
 		counter = (counter << 8) | byte;
+	const auto timestamp = HeaderTimestamp(header);
+	const auto now = Now();
 
 	// Only authenticated, valid messages reach this lock or consume an epoch slot.
 	auto& state = CurrentState();
 	const std::lock_guard lock(state.mutex);
 	// A relay can reflect our own frames back to us. Nobody else uses our
 	// sessions, so a frame carrying one of them never comes from a peer.
-	if (state.ownSessions.contains(epoch.session))
+	if (state.ownSessions.contains(session))
 		return false;
-	auto& epochs = state.epochs;
-	const auto found = epochs.find(epoch);
-	if (found == epochs.end())
+
+	auto& replay = state.replay[digest];
+	for (auto epoch = replay.epochs.begin(); epoch != replay.epochs.end();)
 	{
-		if (epochs.size() >= MaxReplayEpochs)
-			return false;
-		epochs.emplace(epoch, ReplayWindow{counter, 1});
+		const auto current = epoch++;
+		if (!Fresh(current->second.newestTimestamp, now))
+			replay.Erase(current);
+	}
+
+	const auto found = replay.epochs.find(session);
+	if (found == replay.epochs.end())
+	{
+		// Every holder of the key can create sessions at will. Evict the least
+		// recently used epoch instead of refusing new sessions for everyone.
+		if (replay.epochs.size() >= MaxReplayEpochsPerKey)
+		{
+			const auto oldest = replay.epochs.find(replay.recent.back());
+			replay.Erase(oldest);
+		}
+		replay.recent.push_front(session);
+		replay.epochs.emplace(session, Epoch{ReplayWindow{counter, 1}, timestamp, replay.recent.begin()});
 		return true;
 	}
 
-	auto& window = found->second;
+	auto& epoch = found->second;
+	auto& window = epoch.window;
 	if (counter > window.highest)
 	{
 		const auto delta = counter - window.highest;
 		window.seen = delta < ReplayWindowSize ? (window.seen << delta) | 1 : 1;
 		window.highest = counter;
-		return true;
 	}
-
-	const auto delta = window.highest - counter;
-	if (delta >= ReplayWindowSize)
-		return false;
-	const auto mask = std::uint64_t{1} << delta;
-	if ((window.seen & mask) != 0)
-		return false;
-	window.seen |= mask;
+	else
+	{
+		const auto delta = window.highest - counter;
+		if (delta >= ReplayWindowSize)
+			return false;
+		const auto mask = std::uint64_t{1} << delta;
+		if ((window.seen & mask) != 0)
+			return false;
+		window.seen |= mask;
+	}
+	epoch.newestTimestamp = std::max(epoch.newestTimestamp, timestamp);
+	replay.recent.splice(replay.recent.begin(), replay.recent, epoch.recent);
 	return true;
 }
 
@@ -408,7 +442,7 @@ bool Open(const Key& key, std::string_view frame, std::string& plaintext)
 		|| EVP_DecryptFinal_ex(context.get(), clear.bytes.data() + written, &final) != 1 || final != 0)
 		return false;
 	const std::string_view text(reinterpret_cast<const char*>(clear.bytes.data()), size);
-	if (!ValidPlaintext(text) || !AcceptCounter(trafficKey.bytes, header))
+	if (!ValidPlaintext(text) || !AcceptCounter(key, header))
 		return false;
 	plaintext.assign(text);
 	return true;
@@ -433,6 +467,18 @@ void SetSender(const Key& key, const Session& session, std::uint64_t counter)
 void SetClock(std::int64_t now)
 {
 	testClock = now;
+}
+
+// Number of replay epochs retained for a conversation key in the current peer.
+std::size_t EpochCount(const Key& key)
+{
+	Digest digest;
+	if (!KeyDigest(key, digest))
+		std::abort();
+	auto& state = CurrentState();
+	const std::lock_guard lock(state.mutex);
+	const auto found = state.replay.find(digest);
+	return found == state.replay.end() ? 0 : found->second.epochs.size();
 }
 
 // Select which simulated process subsequent operations use.

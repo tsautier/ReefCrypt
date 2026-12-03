@@ -16,6 +16,8 @@ inline constexpr std::size_t MaxFrameLength = 512;
 inline constexpr std::size_t MaxPlaintextLength = (MaxFrameLength - Marker.size()) * 3 / 4 - 46;
 // Receivers reject frames whose sender timestamp differs from their clock by more than this.
 inline constexpr std::int64_t FreshnessWindowSeconds = 600;
+// Replay state retained per conversation key. The least recently used session is evicted.
+inline constexpr std::size_t MaxReplayEpochsPerKey = 256;
 
 // Parse exactly 32 hexadecimal bytes. Output arguments are assigned on success only.
 bool ParseKey(std::string_view hex, Key& key);

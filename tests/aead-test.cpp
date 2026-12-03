@@ -21,6 +21,7 @@ namespace fish_aead::test
 void SetSender(const Key& key, const std::array<unsigned char, 16>& session, std::uint64_t counter);
 void UsePeer(std::size_t peer);
 void SetClock(std::int64_t now);
+std::size_t EpochCount(const Key& key);
 }
 
 namespace
@@ -283,6 +284,71 @@ std::array<unsigned char, 30> DecodeHeader(std::string_view frame)
 	return header;
 }
 
+std::array<unsigned char, 16> NumberedSession(unsigned char tag, std::uint32_t i)
+{
+	std::array<unsigned char, 16> session{};
+	session[0] = tag;
+	session[1] = static_cast<unsigned char>(i >> 8);
+	session[2] = static_cast<unsigned char>(i);
+	return session;
+}
+
+void CheckEpochCapacity(const Key& key)
+{
+	constexpr std::int64_t Start = VectorTime + 200000;
+	test::SetClock(Start);
+	Key other = key;
+	other[1] ^= 0x40;
+	Key wrongKey = key;
+	wrongKey[0] ^= 0x80;
+	std::string plaintext;
+
+	// A different conversation already has replay state before this one fills up.
+	std::string otherSeen;
+	std::string otherNext;
+	SetPeerSender(other, NumberedSession(0xee, 0), 0);
+	Require(SealFromPeer(other, "other conversation", otherSeen) && SealFromPeer(other, "other later", otherNext),
+		"Could not seal other-conversation fixtures");
+	Require(Open(other, otherSeen, plaintext), "Other conversation frame rejected");
+
+	std::string frame;
+	std::string newest;
+	for (std::uint32_t i = 0; i < MaxReplayEpochsPerKey + 16; ++i)
+	{
+		SetPeerSender(key, NumberedSession(0x01, i), 0);
+		Require(SealFromPeer(key, "new epoch", frame), "Could not seal a capacity fixture");
+		const auto before = test::EpochCount(key);
+		Require(!Open(wrongKey, frame, plaintext) && test::EpochCount(key) == before,
+			"Unauthenticated input consumed replay state");
+		Require(Open(key, frame, plaintext), "A new epoch was refused instead of evicting the least recently used one");
+		newest = frame;
+	}
+	Require(test::EpochCount(key) == MaxReplayEpochsPerKey, "Per-key replay state exceeded its capacity");
+	Require(!Open(key, newest, plaintext), "The most recent epoch lost its replay history");
+	Require(test::EpochCount(other) == 1 && !Open(other, otherSeen, plaintext),
+		"Filling one conversation displaced another conversation's replay state");
+	Require(Open(other, otherNext, plaintext), "Filling one conversation blocked another conversation");
+
+	// An epoch used recently is retained while older ones are evicted.
+	SetPeerSender(key, NumberedSession(0x01, 20), 1);
+	Require(SealFromPeer(key, "touch", frame) && Open(key, frame, plaintext), "Could not reuse a retained epoch");
+	const std::string touched = frame;
+	for (std::uint32_t i = 0; i < MaxReplayEpochsPerKey - 1; ++i)
+	{
+		SetPeerSender(key, NumberedSession(0x02, i), 0);
+		Require(SealFromPeer(key, "displace", frame) && Open(key, frame, plaintext), "Could not seal a displacing epoch");
+	}
+	Require(!Open(key, frame, plaintext), "Displacing epoch lost replay history");
+	Require(!Open(key, touched, plaintext), "The recently used epoch was evicted before older ones");
+
+	// Epochs whose newest frame has left the freshness window are expired.
+	test::SetClock(Start + FreshnessWindowSeconds + 1);
+	SetPeerSender(key, NumberedSession(0x03, 0), 0);
+	Require(SealFromPeer(key, "after expiry", frame) && Open(key, frame, plaintext), "A frame after expiry was rejected");
+	Require(test::EpochCount(key) == 1, "Stale epochs were not expired");
+	test::SetClock(INT64_MIN);
+}
+
 void CheckStateBoundaries(const Key& key)
 {
 	std::array<unsigned char, 16> session{};
@@ -302,31 +368,8 @@ void CheckStateBoundaries(const Key& key)
 	const std::string last = frame;
 	Require(!SealFromPeer(key, "must not wrap", frame) && frame == last, "Exhausted send counter reused a nonce or changed output");
 
-	Key wrongKey = key;
-	wrongKey[0] ^= 0x80;
-	session.fill(0);
-	std::string plaintext;
-	std::string first;
-	for (std::uint32_t i = 0; i < 4096; ++i)
-	{
-		session[0] = static_cast<unsigned char>(i >> 8);
-		session[1] = static_cast<unsigned char>(i);
-		SetPeerSender(key, session, 0);
-		Require(SealFromPeer(key, "new epoch", frame), "Could not seal a capacity fixture");
-		Require(!Open(wrongKey, frame, plaintext), "Wrong key accepted while filling replay state");
-		Require(Open(key, frame, plaintext), "Replay capacity was consumed by unauthenticated input or filled prematurely");
-		if (i == 0)
-			first = frame;
-	}
-	session[0] = 0x10;
-	session[1] = 0;
-	SetPeerSender(key, session, 0);
-	Require(SealFromPeer(key, "epoch beyond capacity", frame) && !Open(key, frame, plaintext), "Replay state accepted a 4097th epoch");
-	session[0] = 0;
-	SetPeerSender(key, session, 1);
-	Require(!Open(key, first, plaintext), "An epoch at capacity was evicted or lost replay history");
-	Require(SealFromPeer(key, "existing epoch", frame) && Open(key, frame, plaintext), "A full replay state blocked an existing epoch");
-	std::cout << "FiSH AEAD counter exhaustion and authenticated epoch capacity tests passed\n";
+	CheckEpochCapacity(key);
+	std::cout << "FiSH AEAD counter exhaustion, per-key epoch capacity and expiry tests passed\n";
 }
 
 void CheckUnavailableProvider(const Key& key)
