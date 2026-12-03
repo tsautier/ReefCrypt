@@ -51,7 +51,8 @@ Please refer to the [SECURITY](SECURITY.md) document.
 
 * Do you have the latest release? Check the downloads page for updates.
 
-* You have to set `load=1` under `[ssl]` in mirc.ini - the installer will do this for you.
+* You have to set `load=1` under `[ssl]` in mirc.ini. The installer does this, and fish_10.mrc
+  sets it on first start if it is missing. Restart mIRC when the status window asks you to.
 
 * Use mIRC 7.73 or later.
 
@@ -59,6 +60,7 @@ Please refer to the [SECURITY](SECURITY.md) document.
 
 * Do you use any kind of connect-on-startup script? You may have to turn that off or add a timer.
   The fish_10.mrc script MUST be loaded before any connection is made or it will not work.
+  If it is loaded while connected, it says so in the status window: reconnect to each server.
 
 * Ensure that fish_10.mrc is not loaded/started twice.
 
