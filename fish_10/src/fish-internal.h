@@ -16,9 +16,9 @@ protected:
 	std::string FindBlowKey(const std::string& a_network, const std::string& a_contact,
 		bool& ar_cbc, std::string& ar_alias) const;
 	std::string ResolveBlowKey(const std::string& a_network, const std::string& a_contact,
-		bool& ar_cbc, std::string& ar_alias) const;
+		bool& ar_cbc, bool& ar_aliasBroken) const;
 	bool DeleteBlowKey(const std::string& a_name) const;
-	bool WriteBlowKey(const std::string& a_name, const std::string& a_value) const;
+	bool WriteBlowKey(const std::string& a_name, const std::string& a_value, bool a_enforceMaxLength = true) const;
 	bool GetSectionBool(const std::string& a_name, const wchar_t* a_key, bool a_default) const;
 	std::wstring GetSectionValue(const std::string& a_name, const wchar_t* a_key) const;
 	bool SetSectionValue(const std::string& a_name, const wchar_t* a_key, const wchar_t* a_value) const;
@@ -44,6 +44,9 @@ public:
 	AliasWriteResult WriteBlowAlias(const std::string& a_network, const std::string& a_target,
 		const std::string& a_source, bool a_trackNick) const;
 	std::string GetBlowKey(const std::string& a_network, const std::string& a_contact, bool& ar_cbc) const;
+	// ar_aliasBroken: the contact has a legacy Alias= entry that resolves to no key.
+	std::string GetBlowKey(const std::string& a_network, const std::string& a_contact, bool& ar_cbc,
+		bool& ar_aliasBroken) const;
 	bool DeleteBlowKey(const std::string& a_network, const std::string& a_contact) const;
 	bool WriteBlowKey(const std::string& a_network, const std::string& a_contact, const std::string& a_value) const;
 	std::string GetAeadKey(const std::string& a_network, const std::string& a_contact) const;

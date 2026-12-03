@@ -446,16 +446,16 @@ extern "C" void __stdcall LoadDll(LOADINFO * info)
 
 	if (LOWORD(info->mVersion) < 7 || HIWORD(info->mVersion) < 73)
 	{
-		::MessageBoxW(info->mHwnd, L"This version of FiSH does not support any mIRC version older than 7.73. Disabling.", L"Error", MB_ICONEXCLAMATION);
+		::MessageBoxW(info->mHwnd, L"ReefCrypt requires mIRC 7.73 or later. Disabling.", L"Error", MB_ICONEXCLAMATION);
 
 		return;
 	}
 	else if (hInstSSLLib == nullptr || hInstCryptoLib == nullptr)
 	{
 		::MessageBoxW(info->mHwnd,
-			L"FiSH needs the OpenSSL DLLs to be installed and loaded. Disabling.\r\n\r\n"
+			L"ReefCrypt needs the OpenSSL DLLs to be installed and loaded. Disabling.\r\n\r\n"
 			L"Hint: Setting load=1 under [ssl] in mirc.ini is necessary. "
-			L"Please check the README or use the provided FiSH installer.",
+			L"Please check the README or use the ReefCrypt installer.",
 			L"Error", MB_ICONEXCLAMATION);
 
 		return;
@@ -490,22 +490,14 @@ extern "C" void __stdcall LoadDll(LOADINFO * info)
 	if (!legacyCryptoAlgorithmsAvailable)
 	{
 		::MessageBoxW(info->mHwnd,
-			L"FiSH needs the OpenSSL Legacy Provider DLL (libcrypto-legacy.dll) to be installed and loaded. Disabling.", L"Error", MB_ICONEXCLAMATION);
+			L"ReefCrypt needs the OpenSSL Legacy Provider DLL (libcrypto-legacy.dll) to be installed and loaded. Disabling.", L"Error", MB_ICONEXCLAMATION);
 
 		return;
 	}
 
-	CPatch::Initialize();
-
-	s_engines = std::make_shared<CInjectEngines>();
-
-	HINSTANCE hInstWs2 = nullptr;
-	connect_proc xconnect = nullptr;
-	send_proc xsend = nullptr;
-	recv_proc xrecv = nullptr;
-	closesocket_proc xclosesock = nullptr;
-
-	hInstWs2 = ::GetModuleHandleW(L"ws2_32.dll");
+	// Resolve and check every function we are going to hook before installing any patch,
+	// so a failure cannot leave mIRC with only part of the hooks in place.
+	HINSTANCE hInstWs2 = ::GetModuleHandleW(L"ws2_32.dll");
 	if (hInstWs2 == nullptr)
 	{
 		hInstWs2 = ::LoadLibraryW(L"ws2_32.dll");
@@ -514,36 +506,31 @@ extern "C" void __stdcall LoadDll(LOADINFO * info)
 	if (hInstWs2 == nullptr)
 	{
 		::MessageBoxW(info->mHwnd,
-			L"FiSH 10 failed to load: ws2_32.dll is not available for socket patching.",
+			L"ReefCrypt failed to load: ws2_32.dll is not available for socket patching.",
 			L"Error",
 			MB_ICONEXCLAMATION);
 
 		return;
 	}
 
-	// patch WinSock calls:
-	xconnect = (connect_proc)::GetProcAddress(hInstWs2, "connect");
-	xsend = (send_proc)::GetProcAddress(hInstWs2, "send");
-	xrecv = (recv_proc)::GetProcAddress(hInstWs2, "recv");
-	xclosesock = (closesocket_proc)::GetProcAddress(hInstWs2, "closesocket");
+	// WinSock calls:
+	const auto xconnect = (connect_proc)::GetProcAddress(hInstWs2, "connect");
+	const auto xsend = (send_proc)::GetProcAddress(hInstWs2, "send");
+	const auto xrecv = (recv_proc)::GetProcAddress(hInstWs2, "recv");
+	const auto xclosesock = (closesocket_proc)::GetProcAddress(hInstWs2, "closesocket");
 
 	if (xconnect == nullptr || xsend == nullptr || xrecv == nullptr || xclosesock == nullptr)
 	{
 		::MessageBoxW(info->mHwnd,
-			L"FiSH 10 failed to load: one or more required ws2_32.dll exports are missing.",
+			L"ReefCrypt failed to load: one or more required ws2_32.dll exports are missing.",
 			L"Error",
 			MB_ICONEXCLAMATION);
 
 		return;
 	}
 
-	s_patchConnect = std::make_unique<CPatch>(xconnect, my_connect, s_lpfn_connect);
-	s_patchSend = std::make_unique<CPatch>(xsend, my_send, s_lpfn_send);
-	s_patchRecv = std::make_unique<CPatch>(xrecv, my_recv, s_lpfn_recv);
-	s_patchCloseSocket = std::make_unique<CPatch>(xclosesock, my_closesocket, s_lpfn_closesocket);
-
-	// patch legacy WinSock calls (may be used by OpenSSL DLLs):
-	HINSTANCE hInstWsOld = ::GetModuleHandleW(L"wsock32.dll");
+	// legacy WinSock calls (may be used by OpenSSL DLLs), optional:
+	const HINSTANCE hInstWsOld = ::GetModuleHandleW(L"wsock32.dll");
 
 	send_proc xsend_legacy = nullptr;
 	recv_proc xrecv_legacy = nullptr;
@@ -554,26 +541,39 @@ extern "C" void __stdcall LoadDll(LOADINFO * info)
 		xrecv_legacy = (recv_proc)::GetProcAddress(hInstWsOld, "recv");
 	}
 
-	if (xsend_legacy != nullptr && xsend_legacy != xsend)
-		s_patchSendLegacy = std::make_unique<CPatch>(xsend_legacy, my_send_legacy, s_lpfn_send_legacy);
-	if (xrecv_legacy != nullptr && xrecv_legacy != xrecv)
-		s_patchRecvLegacy = std::make_unique<CPatch>(xrecv_legacy, my_recv_legacy, s_lpfn_recv_legacy);
+	// OpenSSL calls:
+	const auto xsslwrite = (SSL_write_proc)::GetProcAddress(hInstSSLLib, "SSL_write");
+	const auto xsslread = (SSL_read_proc)::GetProcAddress(hInstSSLLib, "SSL_read");
+	const auto xsslgetfd = (SSL_get_fd_proc)::GetProcAddress(hInstSSLLib, "SSL_get_fd");
+	const auto xsslinitfinished = (SSL_is_init_finished_proc)::GetProcAddress(hInstSSLLib, "SSL_is_init_finished");
 
-	// patch OpenSSL calls:
-	SSL_write_proc xsslwrite = (SSL_write_proc)::GetProcAddress(hInstSSLLib, "SSL_write");
-	SSL_read_proc xsslread = (SSL_read_proc)::GetProcAddress(hInstSSLLib, "SSL_read");
-	_SSL_get_fd = (SSL_get_fd_proc)::GetProcAddress(hInstSSLLib, "SSL_get_fd");
-	_SSL_is_init_finished = (SSL_is_init_finished_proc)::GetProcAddress(hInstSSLLib, "SSL_is_init_finished");
-
-	if (xsslwrite == nullptr || xsslread == nullptr || _SSL_get_fd == nullptr || _SSL_is_init_finished == nullptr)
+	if (xsslwrite == nullptr || xsslread == nullptr || xsslgetfd == nullptr || xsslinitfinished == nullptr)
 	{
 		::MessageBoxW(info->mHwnd,
-			L"FiSH 10 failed to load: one or more required libssl-3.dll exports are missing.",
+			L"ReefCrypt failed to load: one or more required libssl-3.dll exports are missing.",
 			L"Error",
 			MB_ICONEXCLAMATION);
 
 		return;
 	}
+
+	// everything is there, install the patches:
+	CPatch::Initialize();
+
+	s_engines = std::make_shared<CInjectEngines>();
+
+	_SSL_get_fd = xsslgetfd;
+	_SSL_is_init_finished = xsslinitfinished;
+
+	s_patchConnect = std::make_unique<CPatch>(xconnect, my_connect, s_lpfn_connect);
+	s_patchSend = std::make_unique<CPatch>(xsend, my_send, s_lpfn_send);
+	s_patchRecv = std::make_unique<CPatch>(xrecv, my_recv, s_lpfn_recv);
+	s_patchCloseSocket = std::make_unique<CPatch>(xclosesock, my_closesocket, s_lpfn_closesocket);
+
+	if (xsend_legacy != nullptr && xsend_legacy != xsend)
+		s_patchSendLegacy = std::make_unique<CPatch>(xsend_legacy, my_send_legacy, s_lpfn_send_legacy);
+	if (xrecv_legacy != nullptr && xrecv_legacy != xrecv)
+		s_patchRecvLegacy = std::make_unique<CPatch>(xrecv_legacy, my_recv_legacy, s_lpfn_recv_legacy);
 
 	s_patchSSLWrite = std::make_unique<CPatch>(xsslwrite, my_SSL_write, s_lpfn_SSL_write);
 	s_patchSSLRead = std::make_unique<CPatch>(xsslread, my_SSL_read, s_lpfn_SSL_read);
@@ -612,7 +612,7 @@ extern "C" void __stdcall LoadDll(LOADINFO * info)
 		s_patchSSLWrite.reset();
 		s_patchSSLRead.reset();
 
-		std::wstring l_errorInfo = L"FiSH 10 failed to load: Patching functions in memory was unsuccessful.";
+		std::wstring l_errorInfo = L"ReefCrypt failed to load: Patching functions in memory was unsuccessful.";
 		l_errorInfo += L"\r\nDebug info: ";
 		l_errorInfo += wszPatchedInfo;
 
@@ -687,7 +687,7 @@ extern "C" int UnregisterEngine(const fish_inject_engine_t * pEngine)
 	return (s_engines->Unregister(pEngine) ? 0 : 1);
 }
 
-#define FISH_INJECT_VERSION "*** FiSH 10.23.1 *** by [c&f]\xA0\xA0*** fish_inject.dll compiled " __DATE__ " " __TIME__ " ***"
+#define FISH_INJECT_VERSION "*** ReefCrypt *** based on FiSH 10.23.1 by [c&f]\xA0\xA0*** fish_inject.dll compiled " __DATE__ " " __TIME__ " ***"
 
 /* dummy call to facilitate loading of DLL */
 MIRC_DLL_EXPORT(_callMe)

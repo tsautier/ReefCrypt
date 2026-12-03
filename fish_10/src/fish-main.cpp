@@ -500,9 +500,6 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	l_cbc = l_messageCbc;
 	if(l_cbc)
 		l_message.erase(0, 1);
-	const size_t l_maxLength = l_ini->MaxKeyLength(l_cbc);
-	if(l_blowKey.size() > l_maxLength)
-		l_blowKey.resize(l_maxLength);
 
 	int l_decryptionResult = blowfish_decrypt_auto(l_cbc, l_message, l_newMsg, l_blowKey);
 
@@ -824,14 +821,21 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	}
 
 	// get blowfish key...
-	bool l_cbc;
-	std::string l_blowKey = l_ini->GetBlowKey(l_networkName, l_target, l_cbc);
+	bool l_cbc, l_aliasBroken;
+	std::string l_blowKey = l_ini->GetBlowKey(l_networkName, l_target, l_cbc, l_aliasBroken);
+
+	if(l_aliasBroken)
+	{
+		// The contact is configured to share another contact's key, but that key is gone.
+		// Fail closed: drop the line instead of sending it in plaintext.
+		::OutputDebugStringA("FiSH: blocked outgoing message, Alias= entry resolves to no key\n");
+		char* l_blocked = new char[1];
+		*l_blocked = 0;
+		return l_blocked;
+	}
 
 	if(l_blowKey.empty())
 		return nullptr;
-	const size_t l_maxLength = l_ini->MaxKeyLength(l_cbc);
-	if(l_blowKey.size() > l_maxLength)
-		l_blowKey.resize(l_maxLength);
 
 	// put together new message:
 	std::string l_newMsg;
@@ -888,7 +892,7 @@ MIRC_DLL_EXPORT(FiSH_SetIniPath)
 
 		if(!l_ini->IsWritable())
 		{
-			strcpy_s(data, s_maxMircReturnBytes, "/echo -a *** FiSH 10 *** WARNING: blow.ini is not writable! FiSH will not function correctly. ***");
+			strcpy_s(data, s_maxMircReturnBytes, "/echo -a *** ReefCrypt *** WARNING: blow.ini is not writable! ReefCrypt will not function correctly. ***");
 
 			return MIRC_RET_DATA_COMMAND;
 		}
@@ -1065,9 +1069,6 @@ MIRC_DLL_EXPORT(FiSH_GetKey10)
 			bool l_cbc;
 			auto l_ini = GetBlowIni();
 			std::string l_key = l_ini->GetBlowKey(l_data[0], l_data[1], l_cbc);
-			const size_t l_maxLength = l_ini->MaxKeyLength(l_cbc);
-			if(l_key.size() > l_maxLength)
-				l_key.resize(l_maxLength);
 
 			if(l_data.size() >= 3 && _stricmp(l_data[2].c_str(), "hex") == 0)
 			{
@@ -1169,10 +1170,6 @@ static int _FiSH_DecryptMsg_Internal(std::string& a_data)
 	if(l_markedCbc)
 		l_message.erase(0, 1);
 
-	const size_t l_maxLength = l_ini->MaxKeyLength(l_messageCbc);
-	if(l_key.size() > l_maxLength)
-		l_key.resize(l_maxLength);
-
 	std::string l_decrypted;
 	const int l_result = blowfish_decrypt_auto(l_messageCbc, l_message, l_decrypted, l_key);
 	if(l_result == 1)
@@ -1229,9 +1226,6 @@ static int _FiSH_EncryptMsg_Internal(std::string& a_data)
 	std::string l_key, l_message, l_encrypted;
 	bool l_cbc;
 	if(!ParseMessageArgs(a_data, l_key, l_message, l_cbc))
-		return MIRC_RET_HALT;
-	const size_t l_maxLength = GetBlowIni()->MaxKeyLength(l_cbc);
-	if(l_key.size() > l_maxLength)
 		return MIRC_RET_HALT;
 	blowfish_encrypt_auto(l_cbc, l_message, l_encrypted, l_key);
 	if(l_encrypted.empty())
@@ -1468,7 +1462,7 @@ MIRC_EXPORT_SIG(void) LoadDll(LOADINFO* info)
 	s_engineRegistered.store(l_registered);
 	if (!l_registered)
 	{
-		::MessageBoxW(info->mHwnd, L"FiSH10_DLL failed to register engine w/ inject component!", L"This is likely a bug", MB_ICONERROR | MB_OK);
+		::MessageBoxW(info->mHwnd, L"ReefCrypt could not register fish_10.dll with fish_inject.dll.", L"This is likely a bug", MB_ICONERROR | MB_OK);
 
 		// info->mKeep = FALSE;
 		// still keep to avoid error messages showing up again and again.
@@ -1496,7 +1490,7 @@ MIRC_EXPORT_SIG(int) UnloadDll(int mTimeout)
 
 /* call for mIRC to show compililation date */
 
-#define FISH_MAIN_VERSION "*** FiSH 10.23.1 *** by [c&f]\xA0\xA0*** fish_10.dll\xA0\xA0\xA0\xA0\xA0""compiled " __DATE__ " " __TIME__ " ***"
+#define FISH_MAIN_VERSION "*** ReefCrypt *** based on FiSH 10.23.1 by [c&f]\xA0\xA0*** fish_10.dll\xA0\xA0\xA0\xA0\xA0""compiled " __DATE__ " " __TIME__ " ***"
 
 MIRC_DLL_EXPORT(_callMe)
 {

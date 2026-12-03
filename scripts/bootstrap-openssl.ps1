@@ -17,7 +17,6 @@ $includeDir = Join-Path $repoRoot 'include'
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) 'mirc_fish_10'
 $archiveName = [System.IO.Path]::GetFileName([Uri]$PackageUrl)
 $archivePath = Join-Path $tempRoot $archiveName
-$extractRoot = Join-Path $tempRoot ([System.IO.Path]::GetFileNameWithoutExtension($archiveName))
 
 function Get-PlatformRoot {
     param(
@@ -104,10 +103,6 @@ if ($Force -and (Test-Path -LiteralPath $archivePath)) {
     Remove-Item -LiteralPath $archivePath -Force
 }
 
-if ($Force -and (Test-Path -LiteralPath $extractRoot)) {
-    Remove-Item -LiteralPath $extractRoot -Recurse -Force
-}
-
 New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
 
 if (-not (Test-Path -LiteralPath $archivePath)) {
@@ -127,24 +122,32 @@ if ($actualSha256 -ne $Sha256) {
     throw "SHA-256 mismatch for $archiveName. Expected $Sha256 but got $actualSha256."
 }
 
-if (-not (Test-Path -LiteralPath $extractRoot)) {
-    if ($PSCmdlet.ShouldProcess($archivePath, "Extract archive to $extractRoot")) {
-        Expand-Archive -LiteralPath $archivePath -DestinationPath $extractRoot -Force
-    }
+if (-not $PSCmdlet.ShouldProcess($repoRoot, "Extract $archiveName and populate lib and include folders")) {
+    return
 }
 
-$platformRoot = Get-PlatformRoot -SearchRoot $extractRoot -PlatformName $Platform
-$binSource = Join-Path $platformRoot 'bin'
-$libSource = Join-Path $platformRoot 'lib'
-$includeSource = Join-Path $platformRoot 'include'
-$legacyModuleSource = Join-Path $libSource 'ossl-modules\legacy.dll'
-$legacyModuleDestination = Join-Path $libDir 'libcrypto-legacy.dll'
+# Always extract into a new, empty folder so that nothing left over in the temp
+# directory can end up in lib/ or include/ without passing the hash check above.
+$extractRoot = Join-Path $tempRoot ('extract-' + [System.Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $extractRoot -ErrorAction Stop | Out-Null
 
-if ($PSCmdlet.ShouldProcess($repoRoot, 'Populate lib and include folders with OpenSSL artifacts')) {
+try {
+    Expand-Archive -LiteralPath $archivePath -DestinationPath $extractRoot
+
+    $platformRoot = Get-PlatformRoot -SearchRoot $extractRoot -PlatformName $Platform
+    $binSource = Join-Path $platformRoot 'bin'
+    $libSource = Join-Path $platformRoot 'lib'
+    $includeSource = Join-Path $platformRoot 'include'
+    $legacyModuleSource = Join-Path $libSource 'ossl-modules\legacy.dll'
+    $legacyModuleDestination = Join-Path $libDir 'libcrypto-legacy.dll'
+
     Copy-FilesFlat -Source $binSource -Filter '*.dll' -Destination $libDir
     Copy-FilesFlat -Source $libSource -Filter '*.lib' -Destination $libDir
     Copy-OptionalFile -Source $legacyModuleSource -Destination $legacyModuleDestination
     Copy-Tree -Source $includeSource -Destination $includeDir
+}
+finally {
+    Remove-Item -LiteralPath $extractRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host "OpenSSL bootstrap completed."
