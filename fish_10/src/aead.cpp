@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <compare>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -56,13 +57,21 @@ struct SensitiveBytes
 	~SensitiveBytes() { OPENSSL_cleanse(bytes.data(), bytes.size()); }
 };
 
+using Digest = std::array<unsigned char, 32>;
+
 struct SendState
 {
-	std::mutex mutex;
 	Session session{};
 	std::uint64_t nextCounter = 0;
-	bool initialized = false;
 	bool exhausted = false;
+};
+
+struct Senders
+{
+	std::mutex mutex;
+	// Sending state is per conversation key so that unrelated conversations
+	// and networks never observe the same session ID.
+	std::map<Digest, SendState> states;
 };
 
 struct Epoch
@@ -78,24 +87,39 @@ struct ReplayWindow
 	std::uint64_t seen;
 };
 
-SendState& Sender()
+Senders& SenderStates()
 {
-	static SendState state;
-	return state;
+	static Senders senders;
+	return senders;
 }
 
-bool ReserveHeader(std::span<unsigned char, HeaderSize> header)
+bool KeyDigest(const Key& key, Digest& digest)
 {
-	auto& state = Sender();
-	const std::lock_guard lock(state.mutex);
+	// Index in-memory state without retaining the conversation key itself.
+	std::size_t digestLength = 0;
+	return EVP_Q_digest(nullptr, "SHA256", nullptr, key.data(), key.size(), digest.data(), &digestLength) == 1
+		&& digestLength == digest.size();
+}
+
+bool ReserveHeader(const Key& key, std::span<unsigned char, HeaderSize> header)
+{
+	Digest digest;
+	if (!KeyDigest(key, digest))
+		return false;
+	auto& senders = SenderStates();
+	const std::lock_guard lock(senders.mutex);
+	auto found = senders.states.find(digest);
+	if (found == senders.states.end())
+	{
+		// Create a random session lazily, the first time this key is used to send.
+		SendState fresh;
+		if (RAND_bytes(fresh.session.data(), static_cast<int>(fresh.session.size())) != 1)
+			return false;
+		found = senders.states.emplace(digest, fresh).first;
+	}
+	auto& state = found->second;
 	if (state.exhausted)
 		return false;
-	if (!state.initialized)
-	{
-		if (RAND_bytes(state.session.data(), static_cast<int>(state.session.size())) != 1)
-			return false;
-		state.initialized = true;
-	}
 
 	std::copy(state.session.begin(), state.session.end(), header.begin());
 	for (std::size_t i = 0; i < CounterSize; ++i)
@@ -276,7 +300,7 @@ bool Seal(const Key& key, std::string_view plaintext, std::string& frame)
 	const ErrorQueueScope errors;
 	std::array<unsigned char, MaxWireSize> wire{};
 	const auto header = std::span(wire).first<HeaderSize>();
-	if (!ReserveHeader(header))
+	if (!ReserveHeader(key, header))
 		return false;
 
 	SensitiveBytes<32> trafficKey;
@@ -335,14 +359,14 @@ bool Open(const Key& key, std::string_view frame, std::string& plaintext)
 namespace test
 {
 // Test executables only. The production DLL always uses an OS-seeded session.
-void SetSender(const Session& session, std::uint64_t counter)
+void SetSender(const Key& key, const Session& session, std::uint64_t counter)
 {
-	auto& state = Sender();
-	const std::lock_guard lock(state.mutex);
-	state.session = session;
-	state.nextCounter = counter;
-	state.initialized = true;
-	state.exhausted = false;
+	Digest digest;
+	if (!KeyDigest(key, digest))
+		std::abort();
+	auto& senders = SenderStates();
+	const std::lock_guard lock(senders.mutex);
+	senders.states[digest] = SendState{session, counter, false};
 }
 }
 #endif

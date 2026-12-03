@@ -18,7 +18,7 @@
 
 namespace fish_aead::test
 {
-void SetSender(const std::array<unsigned char, 16>& session, std::uint64_t counter);
+void SetSender(const Key& key, const std::array<unsigned char, 16>& session, std::uint64_t counter);
 }
 
 namespace
@@ -128,6 +128,20 @@ void CheckLimits(const Key& key)
 	Require(Open(key, frame, opened) && opened == plaintext, "Maximum-length round trip failed");
 }
 
+void CheckPerKeySessions(const Key& key)
+{
+	Key other = key;
+	other[5] ^= 0x01;
+	std::string first;
+	std::string second;
+	std::string again;
+	Require(Seal(key, "per key", first) && Seal(other, "per key", second) && Seal(key, "per key", again),
+		"Could not seal per-key session fixtures");
+	const auto session = [](std::string_view frame) { return frame.substr(Marker.size(), 21); };
+	Require(session(first) != session(second), "Different conversation keys shared a sending session");
+	Require(session(first) == session(again), "One conversation key changed its sending session");
+}
+
 void CheckReplayWindow(const Key& key)
 {
 	std::array<std::string, 66> frames;
@@ -196,7 +210,7 @@ void CheckStateBoundaries(const Key& key)
 {
 	std::array<unsigned char, 16> session{};
 	session.fill(0xff);
-	test::SetSender(session, UINT64_MAX - 1);
+	test::SetSender(key, session, UINT64_MAX - 1);
 	std::string frame;
 	Require(Seal(key, "penultimate", frame), "The penultimate counter was rejected");
 	auto header = DecodeHeader(frame);
@@ -217,7 +231,7 @@ void CheckStateBoundaries(const Key& key)
 	{
 		session[0] = static_cast<unsigned char>(i >> 8);
 		session[1] = static_cast<unsigned char>(i);
-		test::SetSender(session, 0);
+		test::SetSender(key, session, 0);
 		Require(Seal(key, "new epoch", frame), "Could not seal a capacity fixture");
 		Require(!Open(wrongKey, frame, plaintext), "Wrong key accepted while filling replay state");
 		Require(Open(key, frame, plaintext), "Replay capacity was consumed by unauthenticated input or filled prematurely");
@@ -226,10 +240,10 @@ void CheckStateBoundaries(const Key& key)
 	}
 	session[0] = 0x10;
 	session[1] = 0;
-	test::SetSender(session, 0);
+	test::SetSender(key, session, 0);
 	Require(Seal(key, "epoch beyond capacity", frame) && !Open(key, frame, plaintext), "Replay state accepted a 4097th epoch");
 	session[0] = 0;
-	test::SetSender(session, 1);
+	test::SetSender(key, session, 1);
 	Require(!Open(key, first, plaintext), "An epoch at capacity was evicted or lost replay history");
 	Require(Seal(key, "existing epoch", frame) && Open(key, frame, plaintext), "A full replay state blocked an existing epoch");
 	std::cout << "FiSH AEAD counter exhaustion and authenticated epoch capacity tests passed\n";
@@ -280,6 +294,7 @@ int main(int argc, char** argv)
 	CheckRfc8439();
 	CheckGolden(key);
 	CheckLimits(key);
+	CheckPerKeySessions(key);
 	CheckReplayWindow(key);
 	CheckConcurrent(key);
 	std::cout << "FiSH AEAD codec, authentication, replay and concurrency tests passed\n";

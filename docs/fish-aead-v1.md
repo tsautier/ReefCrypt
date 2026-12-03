@@ -29,7 +29,7 @@ Base64url uses the RFC 4648 URL-safe alphabet with zero unused bits, no padding,
 
 ## Session and replay rules
 
-Each process starts with a new 128-bit CSPRNG session ID and a counter starting at zero. Allocation is serialized and values are consumed before sealing, even if the send later fails. Reconnects in a running process retain the session and counter. A restart creates new state. At exhaustion, sending stops until fresh process state is created. RNG failures block encryption. Cloning or restoring an already running process can duplicate its live state. Rotate the conversation key before using a restored live snapshot.
+Sending state is kept separately for each conversation key. The first message a process sends under a conversation key creates a new 128-bit CSPRNG session ID for that key, with a counter starting at zero. Different conversations and networks therefore never share a session ID, so the session ID does not link a user across conversations. Allocation is serialized and values are consumed before sealing, even if the send later fails. Reconnects in a running process retain the session and counter. A restart creates new state. At exhaustion, sending under that key stops until fresh process state is created. RNG failures block encryption. Cloning or restoring an already running process can duplicate its live state. Rotate the conversation key before using a restored live snapshot.
 
 For `q` independently generated sessions under the same conversation key, the probability of a repeated session ID is at most `q(q-1)/2^129`. Rotate before `2^32` such sessions under one key, which bounds that probability below `2^-65`. This bound assumes a functioning CSPRNG and fresh session generation.
 
