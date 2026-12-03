@@ -1,5 +1,6 @@
 #include "fish-internal.h"
 #include <cassert>
+#include <string_view>
 
 int main()
 {
@@ -17,6 +18,13 @@ int main()
 	assert(ini.SetAeadKey("net.a", "normal", second));
 	assert(ini.GetAeadKey("net-a", "normal") == first);
 	assert(ini.GetAeadKey("net.a", "normal") == second);
+	// New keys are stored wrapped with the blow.ini key, not as raw hexadecimal.
+	wchar_t stored[256] = {};
+	assert(GetPrivateProfileStringW(L"net-a:normal", L"aead_key", L"", stored, 256, path));
+	assert(std::wstring_view(stored).starts_with(L"+OK ") && std::wstring_view(stored).find(L"1111") == std::wstring_view::npos);
+	assert(WritePrivateProfileStringW(L"net-a:normal", L"aead_key", L"+OK corrupt!", path));
+	assert(ini.GetAeadKey("net-a", "normal") == "invalid");
+	assert(ini.SetAeadKey("net-a", "normal", first));
 	assert(ini.SetAeadKey("net", "nick[a", first));
 	assert(ini.SetAeadKey("net", "nick]a", second));
 	assert(ini.GetAeadKey("net", "Nick[a") == first);

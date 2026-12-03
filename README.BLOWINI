@@ -142,8 +142,11 @@ This file explains all settings and their implications in blow.ini.
 		matched to its network or spelling, FiSH blocks the send. See docs/fish-aead-v1.md.
 		In mIRC, select Set AEAD key in the FiSH menu or enter /FiSH.setaeadkey <contact> to open
 		a masked prompt. Remove AEAD key or /FiSH.removeaeadkey <contact> removes only the AEAD key.
-		blow.ini stores the hexadecimal key in plaintext. Restrict file and backup access to your
-		account and anyone you explicitly trust to manage the key.
+		FiSH stores new AEAD keys as "+OK " followed by the key wrapped with the blow.ini key, the
+		same way it stores legacy keys. Existing entries with 64 raw hexadecimal characters are still
+		read. Unless the blow.ini key built into the DLL has been customized, this wrapping is only
+		obfuscation, so restrict file and backup access to your account and anyone you explicitly
+		trust to manage the key.
 
 	* Name: cbc
 		Value: 0 or 1

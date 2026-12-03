@@ -2,11 +2,21 @@
 #include <cwchar>
 #include <string_view>
 #include <time.h>
+#include <openssl/crypto.h>
 
 #define INI_SECTION L"FiSH"
 
 static constexpr wchar_t ALIAS_ITEM[] = L"Alias";
 static constexpr wchar_t AEAD_KEY_ITEM[] = L"aead_key";
+static constexpr std::string_view AEAD_WRAP_PREFIX = "+OK ";
+
+template <typename String>
+static void WipeString(String& a_value)
+{
+	if(!a_value.empty())
+		OPENSSL_cleanse(a_value.data(), a_value.size() * sizeof(a_value[0]));
+	a_value.clear();
+}
 
 static bool IsAliasContact(const std::string& a_contact)
 {
@@ -401,8 +411,23 @@ std::string CBlowIni::GetAeadKey(const std::string& a_network, const std::string
 {
 	if(!IsAeadNetwork(a_network) || !IsAeadName(a_contact))
 		return {};
-	// Leave invalid nonempty material to the caller so an explicit opt-in fails closed.
-	return UnicodeToCp(CP_UTF8, GetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM));
+	std::wstring l_stored = GetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM);
+	std::string l_value = UnicodeToCp(CP_UTF8, l_stored);
+	WipeString(l_stored);
+	if(!l_value.starts_with(AEAD_WRAP_PREFIX))
+		return l_value; // Raw hexadecimal entries from earlier versions remain readable.
+
+	// Wrapped like legacy keys with the blow.ini key.
+	std::string l_key;
+	const int l_result = blowfish_decrypt(l_value.substr(AEAD_WRAP_PREFIX.size()), l_key, m_iniBlowKey);
+	WipeString(l_value);
+	if(l_result != 0 || l_key.empty())
+	{
+		WipeString(l_key);
+		// Leave invalid nonempty material to the caller so an explicit opt-in fails closed.
+		return "invalid";
+	}
+	return l_key;
 }
 
 
@@ -456,8 +481,18 @@ bool CBlowIni::SetAeadKey(const std::string& a_network, const std::string& a_con
 	if(!a_hex.empty() && (a_hex.size() != 64 || a_hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos))
 		return false;
 
-	const std::wstring l_hex(a_hex.begin(), a_hex.end());
-	return SetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM, a_hex.empty() ? nullptr : l_hex.c_str());
+	if(a_hex.empty())
+		return SetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM, nullptr);
+
+	// Store the key wrapped with the blow.ini key, like legacy keys.
+	std::string l_wrapped;
+	blowfish_encrypt(a_hex, l_wrapped, m_iniBlowKey);
+	l_wrapped.insert(0, AEAD_WRAP_PREFIX);
+	std::wstring l_value(l_wrapped.begin(), l_wrapped.end());
+	WipeString(l_wrapped);
+	const bool l_success = SetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM, l_value.c_str());
+	WipeString(l_value);
+	return l_success;
 }
 
 
