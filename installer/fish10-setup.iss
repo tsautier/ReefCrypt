@@ -9,7 +9,11 @@
 ; Preserve the FiSH 10 installer ID for upgrades of existing installations.
 AppId={{cb634ee1-f9f8-4236-b2ae-dc9912d30d72}
 AppName=ReefCrypt
+#ifdef ReleaseVersion
+AppVerName=ReefCrypt {#ReleaseVersion} for mIRC 7
+#else
 AppVerName=ReefCrypt ({#SetupBuildDate}) for mIRC 7
+#endif
 AppVersion={#SetupBuildDateMachine}
 AppPublisher=tsautier
 AppPublisherURL=https://github.com/tsautier/ReefCrypt
@@ -18,7 +22,11 @@ AppCopyright=© flakes 2010-{#SetupBuildDateYear}
 VersionInfoVersion={#SetupBuildDateMachine}
 MinVersion=6.1sp1
 OutputDir={#ReleaseDir}
+#ifdef ReleaseVersion
+OutputBaseFilename=ReefCrypt-setup-{#ReleaseVersion}
+#else
 OutputBaseFilename=ReefCrypt-setup-{#SetupBuildDate}
+#endif
 DisableWelcomePage=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
