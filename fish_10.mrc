@@ -285,7 +285,7 @@ on *:OPEN:?:*:{
 on ^*:NICK:{
   if (!$fish10.enabled(%NickTrack)) || (!$hget(reefcrypt.fish.runtime,initialized)) return
   if ($nick == $me) || ($upper($newnick) == $upper($nick)) return
-  if (($fish10.network == $null) || (!$query($nick))) return
+  if (($fish10.network == $null) || (!$query($newnick))) return
   .dll %FiSH_dll FiSH_WriteAlias10 $fish10.network $newnick $nick nick
 }
 
