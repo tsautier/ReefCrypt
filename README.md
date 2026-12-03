@@ -142,9 +142,10 @@ I would like to thank RXD for the work he has put into the FiSH addon over the l
 few years. However, he has been slow with updates and unwilling to open source a
 simple mIRC addon like this, so someone had to take over!
 
-FiSH 10 utilizes "MinHook" by TsudaKageyu, thanks. It contains some code from
-http://dirtirc.sourceforge.net/ (blowfish core) and some utility methods from
-http://code.google.com/p/infekt/ (which is an excellent NFO viewer by the way).
+FiSH 10 uses [MinHook](https://github.com/TsudaKageyu/minhook) by TsudaKageyu and
+utility methods from [iNFekt](http://code.google.com/p/infekt/). Earlier releases
+used code from [DirtIRC](https://dirtirc.sourceforge.net/) for Blowfish ECB.
+The current Blowfish ECB implementation uses OpenSSL and preserves the FiSH wire format.
 The rest of the code is what I contributed myself and is licensed under the
 "Go fuck yourself, it's free!" license.
 
@@ -199,6 +200,10 @@ The suggested workaround is using $chr(183) instead of "·".
 When using psyBNC's multi-network feature (network prefixes), it's VITAL that you define one of
 your networks as "main network". Otherwise, psyBNC won't send a NETWORK name when connecting
 and all DH1080 key exchanges as well as some other things will fail silently.
+
+Outgoing messages fail closed: if a key is configured for a network/contact but cannot be read
+(for example a malformed "+OK " value), the line is not sent at all (it is never sent in plain text,
+and no global key is used instead). mIRC shows "*** ReefCrypt: message to <target> NOT sent: ...".
 
 ## THE FUTURE
 

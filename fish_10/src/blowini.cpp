@@ -101,7 +101,7 @@ std::string CBlowIni::FixContactName(const std::string& a_name)
 }
 
 
-std::string CBlowIni::GetBlowKey(const std::string& a_name, bool& ar_cbc) const
+std::string CBlowIni::GetBlowKey(const std::string& a_name, bool& ar_cbc, bool& ar_keyUnreadable) const
 {
 	const std::string l_iniSection = FixContactName(a_name);
 	std::string l_blowKey;
@@ -142,11 +142,10 @@ std::string CBlowIni::GetBlowKey(const std::string& a_name, bool& ar_cbc) const
 	const bool l_obfuscated = l_blowKey.find("+OK ") == 0;
 	if(l_obfuscated)
 	{
-		// the blowfish_decrypt must not change in a way that makes it stop
-		// making a copy of the first argument or this will blow up.
-		if(blowfish_decrypt(l_blowKey.substr(4), l_blowKey, m_iniBlowKey) != 0)
+		if(blowfish_decrypt(l_blowKey.substr(4), l_blowKey, m_iniBlowKey) != 0 || l_blowKey.empty())
 		{
-			l_blowKey = "";
+			l_blowKey.clear();
+			ar_keyUnreadable = true;
 		}
 	}
 
@@ -160,7 +159,7 @@ std::string CBlowIni::GetBlowKey(const std::string& a_name, bool& ar_cbc) const
 
 
 std::string CBlowIni::FindBlowKey(const std::string& a_network, const std::string& a_contact,
-	bool& ar_cbc, std::string& ar_alias) const
+	bool& ar_cbc, std::string& ar_alias, bool& ar_keyUnreadable) const
 {
 	const UINT l_codePage = m_noLegacy ? CP_UTF8 : CP_ACP;
 	const std::string l_networkSection = a_network + ":" + a_contact;
@@ -169,8 +168,9 @@ std::string CBlowIni::FindBlowKey(const std::string& a_network, const std::strin
 	if(!ar_alias.empty())
 		return {};
 
-	std::string l_result = GetBlowKey(l_networkSection, ar_cbc);
-	if(!m_noLegacy && l_result.empty())
+	std::string l_result = GetBlowKey(l_networkSection, ar_cbc, ar_keyUnreadable);
+	// Only an absent network key permits fallback to the global contact.
+	if(!m_noLegacy && l_result.empty() && !ar_keyUnreadable)
 	{
 		ar_alias = UnicodeToCp(l_codePage, GetSectionValue(a_contact, ALIAS_ITEM));
 		if(!ar_alias.empty())
@@ -178,7 +178,7 @@ std::string CBlowIni::FindBlowKey(const std::string& a_network, const std::strin
 			ar_cbc = false;
 			return {};
 		}
-		l_result = GetBlowKey(a_contact, ar_cbc);
+		l_result = GetBlowKey(a_contact, ar_cbc, ar_keyUnreadable);
 	}
 
 	return l_result;
@@ -186,20 +186,21 @@ std::string CBlowIni::FindBlowKey(const std::string& a_network, const std::strin
 
 
 std::string CBlowIni::ResolveBlowKey(const std::string& a_network, const std::string& a_contact,
-	bool& ar_cbc, bool& ar_aliasBroken) const
+	bool& ar_cbc, bool& ar_aliasBroken, bool& ar_keyUnreadable) const
 {
 	// Alias= entries are no longer written, but older blow.ini files may still contain them.
 	// Follow them a bounded number of hops; a chain that ends without a key is reported as
 	// broken so callers can refuse to send plaintext instead of treating it as "no key".
+	// A key that exists but cannot be read is reported through ar_keyUnreadable instead.
 	std::string l_contact = a_contact, l_alias;
 	ar_aliasBroken = false;
 
 	for(int l_hop = 0; l_hop <= MAX_ALIAS_HOPS; l_hop++)
 	{
-		std::string l_key = FindBlowKey(a_network, l_contact, ar_cbc, l_alias);
+		std::string l_key = FindBlowKey(a_network, l_contact, ar_cbc, l_alias, ar_keyUnreadable);
 		if(l_alias.empty())
 		{
-			if(l_hop > 0 && l_key.empty())
+			if(l_hop > 0 && l_key.empty() && !ar_keyUnreadable)
 				break;
 			return l_key;
 		}
@@ -214,17 +215,16 @@ std::string CBlowIni::ResolveBlowKey(const std::string& a_network, const std::st
 }
 
 
-std::string CBlowIni::GetBlowKey(const std::string& a_network, const std::string& a_contact, bool& ar_cbc) const
+std::string CBlowIni::GetBlowKey(const std::string& a_network, const std::string& a_contact,
+	bool& ar_cbc, bool* ar_keyUnreadable, bool* ar_aliasBroken) const
 {
-	bool l_aliasBroken;
-	return ResolveBlowKey(a_network, a_contact, ar_cbc, l_aliasBroken);
-}
-
-
-std::string CBlowIni::GetBlowKey(const std::string& a_network, const std::string& a_contact, bool& ar_cbc,
-	bool& ar_aliasBroken) const
-{
-	return ResolveBlowKey(a_network, a_contact, ar_cbc, ar_aliasBroken);
+	bool l_aliasBroken = false, l_keyUnreadable = false;
+	std::string l_key = ResolveBlowKey(a_network, a_contact, ar_cbc, l_aliasBroken, l_keyUnreadable);
+	if(ar_keyUnreadable)
+		*ar_keyUnreadable = l_key.empty() && l_keyUnreadable;
+	if(ar_aliasBroken)
+		*ar_aliasBroken = l_aliasBroken;
+	return l_key;
 }
 
 
@@ -234,8 +234,8 @@ CBlowIni::AliasWriteResult CBlowIni::WriteBlowAlias(const std::string& a_network
 	if(!IsAliasContact(a_target) || !IsAliasContact(a_source))
 		return AliasWriteResult::Error;
 
-	bool l_cbc, l_aliasBroken;
-	const std::string l_key = ResolveBlowKey(a_network, a_source, l_cbc, l_aliasBroken);
+	bool l_cbc, l_aliasBroken, l_keyUnreadable = false;
+	const std::string l_key = ResolveBlowKey(a_network, a_source, l_cbc, l_aliasBroken, l_keyUnreadable);
 	if(l_key.empty())
 		return AliasWriteResult::NoKey;
 
@@ -326,7 +326,8 @@ bool CBlowIni::WriteBlowKey(const std::string& a_name, const std::string& a_valu
 		return false;
 	}
 
-	blowfish_encrypt(l_keyActual, l_keyValue, m_iniBlowKey);
+	if(!blowfish_encrypt(l_keyActual, l_keyValue, m_iniBlowKey))
+		return false;
 	l_keyValue.insert(0, "+OK ");
 
 	bool l_success = true;
