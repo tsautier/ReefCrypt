@@ -6,22 +6,25 @@
 #define SetupBuildDateYear GetFileDateTimeString(ReleaseDir + "\fish_10.dll", 'yyyy', '.', ':')
 
 [Setup]
+; Preserve the FiSH 10 installer ID for upgrades of existing installations.
 AppId={{cb634ee1-f9f8-4236-b2ae-dc9912d30d72}
-AppName=FiSH 10
-AppVerName=FiSH 10 ({#SetupBuildDate}) for mIRC 7
+AppName=ReefCrypt
+AppVerName=ReefCrypt ({#SetupBuildDate}) for mIRC 7
 AppVersion={#SetupBuildDateMachine}
-AppPublisher=flakes
+AppPublisher=tsautier
+AppPublisherURL=https://github.com/tsautier/ReefCrypt
+AppSupportURL=https://github.com/tsautier/ReefCrypt/issues
 AppCopyright=© flakes 2010-{#SetupBuildDateYear}
 VersionInfoVersion={#SetupBuildDateMachine}
 MinVersion=6.1sp1
 OutputDir={#ReleaseDir}
-OutputBaseFilename=mirc_fish_10-setup-{#SetupBuildDate}
+OutputBaseFilename=ReefCrypt-setup-{#SetupBuildDate}
 DisableWelcomePage=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 AllowCancelDuringInstall=no
 ; the uninstaller is placed here:
-DefaultDirName="{pf}\FiSH 10 Setup"
+DefaultDirName="{pf}\ReefCrypt Setup"
 Uninstallable=not IsPortableInstall()
 SolidCompression=yes
 LanguageDetectionMethod=none
@@ -35,12 +38,12 @@ Source: "{#ReleaseDir}\libcrypto-legacy.dll"; DestDir: "{code:mIRCExeDir}"; Flag
 Source: "{#ReleaseDir}\libssl-3.dll"; DestDir: "{code:mIRCExeDir}"; Flags: ignoreversion overwritereadonly
 Source: "{#ReleaseDir}\fish_10.dll"; DestDir: "{code:mIRCExeDir}"; Flags: ignoreversion overwritereadonly
 Source: "{#ReleaseDir}\fish_inject.dll"; DestDir: "{code:mIRCExeDir}"; Flags: ignoreversion overwritereadonly
-Source: "{#ReleaseDir}\README.BLOWINI.txt"; DestDir: "{code:mIRCIniDir}"; Flags: ignoreversion overwritereadonly
-Source: "{#ReleaseDir}\blow.ini-EXAMPLE"; DestDir: "{code:mIRCIniDir}"; Flags: ignoreversion overwritereadonly
-Source: "{#ReleaseDir}\blow.ini-EXAMPLE"; DestName: "blow.ini"; DestDir: "{code:mIRCIniDir}"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "..\README.BLOWINI"; DestName: "README.BLOWINI.txt"; DestDir: "{code:mIRCIniDir}"; Flags: ignoreversion overwritereadonly
+Source: "..\blow.ini-EXAMPLE"; DestDir: "{code:mIRCIniDir}"; Flags: ignoreversion overwritereadonly
+Source: "..\blow.ini-EXAMPLE"; DestName: "blow.ini"; DestDir: "{code:mIRCIniDir}"; Flags: onlyifdoesntexist uninsneveruninstall
 ; back up .mrc just in case someone customized it:
 Source: "{code:mIRCIniDir}\fish_10.mrc"; DestDir: "{code:mIRCIniDir}"; DestName: "fish_10.mrc.bak"; Flags: external skipifsourcedoesntexist
-Source: "{#ReleaseDir}\fish_10.mrc"; DestDir: "{code:mIRCIniDir}"; Flags: ignoreversion overwritereadonly
+Source: "..\fish_10.mrc"; DestDir: "{code:mIRCIniDir}"; Flags: ignoreversion overwritereadonly
 
 [InstallDelete]
 Type: files; Name: "{code:mIRCExeDir}\libcrypto-1_1.dll"
