@@ -1,0 +1,2 @@
+# Fixtures are compared byte for byte, keep them exactly as generated.
+fixtures/** -text

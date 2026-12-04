@@ -52,3 +52,11 @@ jobs:
       - name: Test FiSH authenticated encryption
         shell: pwsh
         run: ./tests/test-aead.ps1
+
+      # Old releases -> this build through the committed fixtures, and this build -> old
+      # releases through the release ZIPs, verified against the SHA256 in releases.csv.
+      - name: Test cross-version compatibility
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tests/compat/test-compat.ps1 -DownloadReleases
