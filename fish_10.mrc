@@ -12,6 +12,14 @@ on *:START:fish10.start
 
 alias -l fish10.start {
   if ($hget(reefcrypt.fish.runtime,initialized)) return
+  ; Nick tracking keeps keys with a renamed contact. Without it, messages to the new nick go out in plaintext.
+  if (%NickTrack == $null) set %NickTrack On
+  ; fish_inject hooks mIRC's OpenSSL, which mIRC only loads at startup with [ssl] load=1.
+  if ($readini($mircini,n,ssl,load) != 1) {
+    writeini -n $qt($mircini) ssl load 1
+    echo -s ReefCrypt enabled OpenSSL loading in mirc.ini. Restart mIRC to start ReefCrypt.
+    return
+  }
   var %exe.dir = $nofile($mircexe)
   var %engine = %exe.dir $+ fish_inject.dll
   set %FiSH_dll $qt(%exe.dir $+ fish_10.dll)
@@ -24,6 +32,17 @@ alias -l fish10.start {
   .dll %FiSH_dll _callMe
   .dll %FiSH_dll FiSH_SetIniPath %blow_ini
   hadd -m reefcrypt.fish.runtime initialized 1
+  fish10.warn.connected
+}
+
+; Connections opened before the DLLs were loaded are not hooked, so nothing on them is encrypted.
+alias -l fish10.warn.connected {
+  var %i = 1, %open = 0
+  while (%i <= $scon(0)) {
+    if ($scon(%i).status != disconnected) inc %open
+    inc %i
+  }
+  if (%open > 0) echo -s ReefCrypt was loaded while connected. Reconnect to each server to encrypt messages on it.
 }
 
 on *:UNLOAD:{
@@ -322,15 +341,23 @@ on *:OPEN:?:*:{
 }
 
 on ^*:NICK:{
-  if (!$fish10.enabled(%NickTrack)) || (!$hget(reefcrypt.fish.runtime,initialized)) return
+  if (%NickTrack != $null) && (!$fish10.enabled(%NickTrack)) return
+  if (!$hget(reefcrypt.fish.runtime,initialized)) || ($fish10.network == $null) return
   if ($nick == $me) || ($upper($newnick) == $upper($nick)) return
-  if (($fish10.network == $null) || (!$query($newnick))) return
-  .dll %FiSH_dll FiSH_WriteAlias10 $fish10.network $newnick $nick nick
+  ; Never replace a key the new nick already has.
+  if ($fish10.contact.key($nick)) && (!$fish10.contact.key($newnick)) {
+    .dll %FiSH_dll FiSH_WriteAlias10 $fish10.network $newnick $nick nick
+  }
+  if ($network != $null) .dll %FiSH_dll FiSH_CopyAeadKey10 $network $newnick $nick
 }
 
 ; The optional outgoing marker changes the local echo only. A quiet /msg still
 ; passes through the DLL's normal outgoing encryption hook.
 on *:INPUT:*:{
+  if ($fish10.aead.ctcp($1,$2)) {
+    echo $color(Info text) -a *** ReefCrypt AEAD: $1 is not supported for $iif($1 == $+($comchar,describe),$2,$target) $+ . The message was not sent.
+    halt
+  }
   if (!$fish10.enabled(%mark_outgoing)) || ($status != connected) || ($1 == $null) return
   if ($left($1,1) == $comchar) || ($ctrlenter) || ($inpaste) return
   if (($chan($target) == $null) && ($query($target) == $null)) return
@@ -353,6 +380,17 @@ on *:INPUT:*:{
   .msg $target $1-
   echo $color(Own text) -tlbfm $target %line
   halt
+}
+
+; True for /me, /action or /describe aimed at an AEAD target: AEAD v1 carries no CTCP.
+alias -l fish10.aead.ctcp {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) || ($left($1,1) != $comchar) return $false
+  var %cmd = $mid($1,2)
+  if (%cmd == me) || (%cmd == action) var %target = $target
+  elseif (%cmd == describe) var %target = $2
+  else return $false
+  if (%target == $null) return $false
+  return $iif($dll(%FiSH_dll,FiSH_HasAeadKey10,%target) == 1,$true,$false)
 }
 
 ; Op/voice symbol for the own nick, shown when mIRC's nick prefix option is on.
