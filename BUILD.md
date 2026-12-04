@@ -26,3 +26,10 @@ solution builds `fish_10` and `fish_inject` by default.
 
 After installation, use `/fishdebug` to check SSL and the DLL paths.
 [mIRC compatibility instructions](README.md#openssl-compatibility-with-mirc-783-and-785)
+
+## End-to-end test with mIRC
+
+With a clean mIRC install, `tests\mirc\run-mirc-e2e.ps1 -Mirc <mIRC folder> -Build .\Release`
+runs two real clients against a local IRC server and checks encryption, key exchange,
+AEAD and plaintext leaks. See [tests/mirc/README.md](tests/mirc/README.md), including how
+to test against an older release.
